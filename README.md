@@ -5,49 +5,91 @@
 <h1 align="center">Veil</h1>
 
 <p align="center">
-  原生 iOS / iPadOS 远程 Mac 桌面客户端。把 Mac 的完整桌面带到口袋里：外接屏上是全桌面，手机是触控板；iPad 上 Pencil、触控板、键盘都按原生方式工作。
+  A native iOS / iPadOS remote desktop client for your Mac.<br/>
+  Full desktop on an external display with your phone as the trackpad; Apple Pencil, trackpad, and keyboard that work the native way on iPad.
 </p>
 
-> Veil 的 Host 端 VeilHost fork 自开源项目 [PinnaceHost](https://github.com/hiouttime/PinnaceHost)，在此基础上扩展了协议能力（见下）。客户端为独立开发。
+<p align="center">
+  <a href="https://github.com/veil-remote/Veil/releases"><img src="https://img.shields.io/github/v/release/veil-remote/Veil" alt="Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  <img src="https://img.shields.io/badge/Platform-iOS%2017%2B%20%7C%20iPadOS%2017%2B-lightgrey" alt="Platform: iOS 17+ | iPadOS 17+" />
+  <a href="https://github.com/veil-remote/VeilHost"><img src="https://img.shields.io/badge/Host-VeilHost-black" alt="Host: VeilHost" /></a>
+</p>
 
-## 截图
+<p align="center">
+  English | <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-| iPhone 会话 | iPad 全屏 | 外接屏模式 | Face ID 解锁 |
+<p align="center">
+  <a href="#features">Features</a> •
+  <a href="#getting-started">Getting Started</a> •
+  <a href="#installation">Installation</a> •
+  <a href="#building-from-source">Building</a> •
+  <a href="#relationship-to-pinnace">Pinnace</a> •
+  <a href="#license">License</a>
+</p>
+
+| iPhone session | iPad full screen | External display | Face ID unlock |
 |---|---|---|---|
 | ![iPhone](docs/images/iphone-session.png) | ![iPad](docs/images/ipad-fullscreen.png) | ![External](docs/images/external-display.png) | ![Face ID](docs/images/face-id-unlock.jpg) |
 
-## 为什么做 Veil
+## Why Veil
 
-远程桌面不缺能连上的工具，缺的是「连上之后像本地一样顺手」。Veil 的产品原则只有一条：**能默认的就不给选项**。音频默认音质优先、Mac 默认静音手机出声、连接自动竞速选最快路径——用户不需要理解任何参数。
+Remote desktop tools that *connect* are everywhere. What is missing is one that feels local once you are in. Veil follows a single product principle: **if it can be a good default, it is not an option.** Audio is quality-first by default, the Mac stays muted while your phone plays, and connections race every available path to pick the fastest — you never have to understand a parameter.
 
-## 功能
+## Features
 
-- **完整桌面**：外接显示器输出 Mac 全桌面，手机变触控板；单窗口与全桌面两种模式
-- **音频**：局域网 PCM 无损传输，广域网自适应 Opus；断开自动暂停 Mac 媒体，像 AirPods 一样
-- **输入**：iPad Pencil（含压感）、触控板手势、120Hz 光标同步、动态岛快捷槽位（按设备保存配置）
-- **连接**：多地址竞速（局域网 / Tailscale / Cloudflare）、断线自动恢复、Face ID 批准远端授权弹窗
-- **文件与剪贴板**：双向文件传输、图片剪贴板同步
+- **Full desktop, not a mirror** — an external display shows your complete Mac desktop while your phone becomes the trackpad; switch between single-window and full-desktop modes anytime
+- **High-fidelity audio** — lossless PCM on your local network, adaptive Opus over the internet; disconnecting pauses Mac media automatically, just like AirPods
+- **Native input** — Apple Pencil with pressure sensitivity, trackpad gestures, 120 Hz cursor sync, and Dynamic Island shortcut slots saved per device
+- **Connections that race** — LAN, Tailscale, and Cloudflare paths compete and the fastest wins; automatic recovery after drops; approve remote authorization prompts with Face ID
+- **Files & clipboard** — two-way file transfer and image clipboard sync
 
-## 与 Pinnace 的关系
+## Getting Started
 
-Veil 最初参考 Pinnace 的产品形态，Host 端 fork 自其开源的 PinnaceHost。协议扩展通过 `veil-ext/1` 能力协商实现，与原版客户端保持兼容：
+Veil is a client; it needs [VeilHost](https://github.com/veil-remote/VeilHost) running on the Mac you want to control.
 
-- 动态帧率 / 缩放协商
-- 双向图片剪贴板与文件传输
-- Pencil 压感透传
-- 远端授权弹窗批准、进程重启恢复
-- 光标形状同步
+1. Install **VeilHost** on your Mac (see the [VeilHost README](https://github.com/veil-remote/VeilHost#installation)).
+2. Install **Veil** on your iPhone or iPad (see [Installation](#installation) below).
+3. Open Veil and pair with your Mac. On the same network it is discovered automatically; for remote access, sign in with Cloudflare or connect over Tailscale.
 
-## 工程实践
+## Installation
 
-- **形式化验证**：连接状态机用 TLA+ 建模，模型检查发现 18 项并发/状态问题，全部修复并补 26 项反例回归测试。规格与验证方法见 [docs/formal-verification.md](docs/formal-verification.md)。
-- **多 Agent 并行开发**：本项目由一人指挥多 Agent 舰队迭代，人工负责验收与产品取舍。每个功能都经过真机验收后才合入。
+Download the latest unsigned IPA from [Releases](https://github.com/veil-remote/Veil/releases) (`Veil-v0.1.0-unsigned.ipa`) and sideload it with your preferred tool:
 
-## 构建
+- **AltStore / SideStore** — add the IPA and let it sign with your Apple ID
+- **TrollStore** — install directly if your device supports it
+- **Xcode** — build and run from source (see below)
 
-- 客户端：Xcode 打开 `PinnaceClient.xcodeproj`，iOS 17+（如需启用 Cloudflare 网页登录，可参考 `Config/Local.xcconfig.example` 配置本地 `Config/Local.xcconfig`）
-- Host：在 Mac 上运行 VeilHost（见 [VeilHost 仓库](https://github.com/veil-remote/VeilHost)）
+Cloudflare web sign-in works out of the box in the release build; no extra configuration is needed.
 
-## 许可证
+## Building from Source
 
-客户端代码采用 [MIT License](LICENSE)。仓库内 `Vendor/` 下引用的 `PinnaceProtocol`、`PinnaceCore` 及配套 [VeilHost](https://github.com/veil-remote/VeilHost) 基于 Apache License 2.0 授权的 PinnaceHost 修改，详见 [NOTICE](NOTICE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+Open `PinnaceClient.xcodeproj` in Xcode and build for iOS 17+. To enable Cloudflare web sign-in in your own build, copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` and fill in your OAuth Client ID (the file is gitignored).
+
+## Relationship to Pinnace
+
+Veil was originally inspired by the product shape of Pinnace. Its host, [VeilHost](https://github.com/veil-remote/VeilHost), is a fork of the open-source [PinnaceHost](https://github.com/hiouttime/PinnaceHost); the client is an independent implementation. Protocol extensions are negotiated through the `veil-ext/1` capability handshake and remain compatible with the original client:
+
+- Dynamic frame-rate / scale negotiation
+- Two-way image clipboard and file transfer
+- Apple Pencil pressure passthrough
+- Remote authorization prompt approval and process-restart recovery
+- Cursor shape synchronization
+
+## Engineering Notes
+
+- **Formal verification** — the connection state machine is modeled in TLA+; model checking surfaced 18 concurrency/state issues, all fixed and covered by 26 counterexample regression tests. See [docs/formal-verification.md](docs/formal-verification.md).
+- **Multi-agent development** — Veil is built by one person directing a fleet of AI agents, with human review and real-device acceptance gating every feature before it lands.
+
+## Contributing
+
+Issues and pull requests are welcome. If you are reporting a connection or rendering problem, please include your device model, iOS version, network path (LAN / Tailscale / Cloudflare), and what the Mac was doing at the time.
+
+## Acknowledgements
+
+- [PinnaceHost](https://github.com/hiouttime/PinnaceHost) — the open-source host VeilHost is forked from
+
+## License
+
+The client code is licensed under the [MIT License](LICENSE). The `PinnaceProtocol` and `PinnaceCore` components under `Vendor/`, and the companion [VeilHost](https://github.com/veil-remote/VeilHost), are modified from PinnaceHost under the Apache License 2.0; see [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
