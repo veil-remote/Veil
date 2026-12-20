@@ -1,6 +1,12 @@
-# Veil
+<p align="center">
+  <img src="Resources/Assets.xcassets/AppIcon.appiconset/Icon-1024.png" width="128" height="128" alt="Veil" />
+</p>
 
-原生 iOS / iPadOS 远程 Mac 桌面客户端。把 Mac 的完整桌面带到口袋里：外接屏上是全桌面，手机是触控板；iPad 上 Pencil、触控板、键盘都按原生方式工作。
+<h1 align="center">Veil</h1>
+
+<p align="center">
+  原生 iOS / iPadOS 远程 Mac 桌面客户端。把 Mac 的完整桌面带到口袋里：外接屏上是全桌面，手机是触控板；iPad 上 Pencil、触控板、键盘都按原生方式工作。
+</p>
 
 > Veil 的 Host 端 VeilHost fork 自开源项目 [PinnaceHost](https://github.com/hiouttime/PinnaceHost)，在此基础上扩展了协议能力（见下）。客户端为独立开发。
 
