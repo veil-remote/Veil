@@ -49,7 +49,7 @@ Veil 最初参考 Pinnace 的产品形态，Host 端 fork 自其开源的 Pinnac
 
 ## 构建
 
-- 客户端：Xcode 打开 `PinnaceClient.xcodeproj`，iOS 17+（如需启用 Cloudflare 网页登录，可参考 `Config/Local.xcconfig.example` 配置本地 `Config/Local.xcconfig`）
+- 客户端：Xcode 打开 `PinnaceClient.xcodeproj`，iOS 26+（如需启用 Cloudflare 网页登录，可参考 `Config/Local.xcconfig.example` 配置本地 `Config/Local.xcconfig`）
 - Host：在 Mac 上运行 VeilHost（见 [VeilHost 仓库](https://github.com/veil-remote/VeilHost)）
 
 ## 许可证

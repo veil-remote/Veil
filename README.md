@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/veil-remote/Veil/releases"><img src="https://img.shields.io/github/v/release/veil-remote/Veil" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/Platform-iOS%2017%2B%20%7C%20iPadOS%2017%2B-lightgrey" alt="Platform: iOS 17+ | iPadOS 17+" />
+  <img src="https://img.shields.io/badge/Platform-iOS%2026%2B%20%7C%20iPadOS%2026%2B-lightgrey" alt="Platform: iOS 26+ | iPadOS 26+" />
   <a href="https://github.com/veil-remote/VeilHost"><img src="https://img.shields.io/badge/Host-VeilHost-black" alt="Host: VeilHost" /></a>
 </p>
 
@@ -65,7 +65,7 @@ Cloudflare web sign-in works out of the box in the release build; no extra confi
 
 ## Building from Source
 
-Open `PinnaceClient.xcodeproj` in Xcode and build for iOS 17+. To enable Cloudflare web sign-in in your own build, copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` and fill in your OAuth Client ID (the file is gitignored).
+Open `PinnaceClient.xcodeproj` in Xcode and build for iOS 26+. To enable Cloudflare web sign-in in your own build, copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` and fill in your OAuth Client ID (the file is gitignored).
 
 ## Relationship to Pinnace
 
