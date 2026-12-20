@@ -1,0 +1,46 @@
+.DS_Store
+.build/
+DerivedData/
+build/
+*.xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.log
+
+# TLA+ / TLC temporary state directories
+states/
+
+# Local secrets & build overrides
+Config/Local.xcconfig
+*.local.xcconfig
+.env
+.env.*
+
+# Signing & certificates
+*.p12
+*.cer
+*.pem
+*.key
+*.mobileprovision
+*.provisionprofile
+*.jks
+*.keystore
+AuthKey_*.p8
+
+# Xcode & SwiftPM artifacts
+*.xcarchive
+*.xcresult
+*.xcuserstate
+xcuserdata/
+.swiftpm/
+
+# TLA+ / TLC temporary files
+MC.tla
+MC.cfg
+*_TTrace_*
+*.old

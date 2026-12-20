@@ -1,0 +1,33 @@
+Veil (iOS / iPadOS Remote Control Client)
+Copyright (c) 2026 Veil contributors
+
+The Veil client application source code in this repository is licensed
+under the MIT License (see the root LICENSE file).
+
+This repository also includes modified derivative components under
+Vendor/ (`PinnaceProtocol` and `PinnaceCore`) derived from
+hiouttime/PinnaceHost (v0.1.4), which remain licensed under the
+Apache License, Version 2.0.
+
+------------------------------------------------------------------------
+
+This product includes software derived from PinnaceHost v0.1.4
+(https://github.com/hiouttime/PinnaceHost), licensed under the Apache
+License, Version 2.0 (Copyright Bitnil / PinnaceHost contributors):
+
+- Vendor/PinnaceProtocol/
+  Contains the Swift wire protocol package (`PinnaceProtocol`) and
+  optional Cloudflare remote-signaling package (`PinnaceCloudflare`),
+  derived from PinnaceHost v0.1.4. The original LICENSE is preserved at
+  Vendor/PinnaceProtocol/LICENSE. Source files modified or added by Veil
+  contributors carry a modification notice on line 1 in accordance with
+  Apache License 2.0 Section 4(b).
+
+- Vendor/PinnaceCore/
+  Contains the Rust FFI transport core (`pinnace_ffiFFI.xcframework`)
+  and Swift UniFFI bindings, derived from PinnaceHost v0.1.4 and
+  maintained alongside VeilHost (https://github.com/veil-remote/VeilHost).
+  The original LICENSE is preserved at Vendor/PinnaceCore/LICENSE.
+
+Additional third-party open-source component notices are documented in
+THIRD_PARTY_NOTICES.md.

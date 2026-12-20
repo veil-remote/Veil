@@ -1,0 +1,6 @@
+// Default public build settings (no embedded OAuth credentials).
+// Local builds may override via gitignored Config/Local.xcconfig.
+PINNACE_CLOUDFLARE_CLIENT_ID =
+PINNACE_CLOUDFLARE_REDIRECT_URL =
+
+#include? "Local.xcconfig"

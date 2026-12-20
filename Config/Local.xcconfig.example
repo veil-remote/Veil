@@ -1,0 +1,8 @@
+// Optional local build overrides for Cloudflare OAuth one-click sign-in.
+// Copy this file to Config/Local.xcconfig (gitignored) and fill in your own values.
+// Note: Xcode .xcconfig treats `//` as a comment, so write `https:/$()/...` for URLs.
+// Leave both empty to build with manual Cloudflare API Token fallback only.
+
+PINNACE_CLOUDFLARE_CLIENT_ID =
+// Public release build example: PINNACE_CLOUDFLARE_REDIRECT_URL = https:/$()/veil-remote.github.io/auth/cloudflare/callback
+PINNACE_CLOUDFLARE_REDIRECT_URL =
