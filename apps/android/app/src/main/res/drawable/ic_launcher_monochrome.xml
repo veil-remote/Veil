@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Android 13+ themed icon mark safely inside 66dp circular safe zone -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M35.8,31.0 L37.3,31.0 L50.8,54.0 L63.6,77.0 L62.1,77.0 L47.4,54.0 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M42.4,31.0 L47.8,31.0 L68.8,77.0 L66.2,77.0 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M52.8,31.0 L60.4,31.0 L73.8,77.0 L71.2,77.0 Z" />
+</vector>

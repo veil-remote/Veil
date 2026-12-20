@@ -1,0 +1,672 @@
+// Modified by VeilHost contributors (forked from PinnaceHost v0.1.4, Apache-2.0).
+//! Section 9: the QUIC carrier. The client's bidirectional control stream carries the preambles and every frame
+//! except video, audio and pointer moves; each video packet takes a unidirectional stream from its sender, the host's
+//! screen or the client's camera; audio and pointer moves that hold the same buttons go as datagrams.
+
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use quinn::crypto::rustls::{HandshakeData, QuicClientConfig, QuicServerConfig};
+use quinn::congestion::BbrConfig;
+use quinn::{AckFrequencyConfig, IdleTimeout, RecvStream, SendStream, TransportConfig, VarInt};
+use rustls::pki_types::CertificateDer;
+use tokio::sync::{Mutex, mpsc, watch};
+use tokio::task::JoinSet;
+
+use super::{
+    Carrier, Connection, Error, Link, QUEUE, READ_AHEAD, Received, Sender, Tasks, client_preamble, host_preamble, read_frames,
+    take_in,
+};
+use crate::input::pointer_buttons;
+use crate::tls::{SERVER_NAME, check_alpn, is_pq_only, peer_key};
+use crate::video::keyframe_and_sequence;
+use crate::wire::{
+    self, Channel, DEAD_AFTER, Datagram, Frame, FrameDecoder, HEADER_LEN, MAX_DATAGRAM, MAX_PAYLOAD, Peer, is_newer,
+};
+
+const PROTOCOL_ERROR: u32 = 1;
+const AUDIO_PRIORITY: i32 = 2;
+const CONTROL_PRIORITY: i32 = 1;
+const VIDEO_PRIORITY: i32 = 0;
+const RELIABLE_AUDIO_QUEUE: usize = 128;
+const NO_BUTTONS: u16 = u16::MAX;
+
+/// Connects to a host over QUIC only.
+pub async fn connect_quic(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Connection, Error> {
+    handshake(address, config).await?.finish().await
+}
+
+/// A QUIC connection whose handshake finished, before the control stream is opened.
+pub(super) struct Handshake {
+    endpoint: quinn::Endpoint,
+    connection: quinn::Connection,
+    post_quantum: bool,
+    key: String,
+}
+
+impl Handshake {
+    pub(super) async fn finish(self) -> Result<Connection, Error> {
+        let (mut send, mut recv) = self.connection.open_bi().await?;
+        client_preamble(&mut recv, &mut send).await?;
+        Ok(start(self.connection, self.endpoint, send, recv, self.post_quantum, self.key, Peer::Host))
+    }
+}
+
+pub(super) async fn handshake(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Result<Handshake, Error> {
+    let local: SocketAddr = match address {
+        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+    };
+    handshake_on(quinn::Endpoint::client(local)?, address, config).await
+}
+
+/// The handshake over an endpoint the caller made, such as one on an ICE path.
+pub(super) async fn handshake_on(
+    endpoint: quinn::Endpoint,
+    address: SocketAddr,
+    config: Arc<rustls::ClientConfig>,
+) -> Result<Handshake, Error> {
+    let post_quantum = is_pq_only(config.crypto_provider());
+    let crypto = QuicClientConfig::try_from(config).map_err(|error| Error::QuicConfig(error.to_string()))?;
+    let mut client = quinn::ClientConfig::new(Arc::new(crypto));
+    client.transport_config(transport(Peer::Host));
+    let connection = endpoint.connect_with(client, address, SERVER_NAME)?.await?;
+    let key = verified_key(&connection)?;
+    Ok(Handshake { endpoint, connection, post_quantum, key })
+}
+
+pub(super) fn server_config(config: Arc<rustls::ServerConfig>) -> Result<quinn::ServerConfig, Error> {
+    let crypto = QuicServerConfig::try_from(config).map_err(|error| Error::QuicConfig(error.to_string()))?;
+    let mut server = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+    server.transport_config(transport(Peer::Client));
+    Ok(server)
+}
+
+/// The transport of the end that hears from `peer`. It allows the peer no stream the protocol doesn't have: a client
+/// its one control stream and its camera's video streams, a host its video streams and no bidirectional one. It paces with BBR: a relayed path from
+/// mainland China to Cloudflare loses a few percent of packets at 200 ms or more each way, which Cubic takes for
+/// congestion and backs off to well under 1 Mbps.
+///
+/// It also asks the peer to acknowledge every tenth packet, or 10 ms after the last, instead of every other packet.
+/// A phone receiving video otherwise sends an ACK for every two packets it gets. That is about 300 a second at 5 Mbps.
+/// Each one is a system call, and over cellular each one is also a radio transmission. A packet that arrives out of
+/// order is still acknowledged at once, so losses are found as quickly as before.
+fn transport(peer: Peer) -> Arc<TransportConfig> {
+    let mut transport = TransportConfig::default();
+    transport.max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(DEAD_AFTER.as_millis() as u32))));
+    transport.congestion_controller_factory(Arc::new(BbrConfig::default()));
+    transport.datagram_send_buffer_size(32 * 1024);
+    let mut acks = AckFrequencyConfig::default();
+    acks.ack_eliciting_threshold(VarInt::from_u32(9)).max_ack_delay(Some(Duration::from_millis(10)));
+    transport.ack_frequency_config(Some(acks));
+    match peer {
+        Peer::Client => {
+            transport.max_concurrent_bidi_streams(VarInt::from_u32(1));
+        }
+        Peer::Host => {
+            transport.max_concurrent_bidi_streams(VarInt::from_u32(0));
+        }
+    }
+    Arc::new(transport)
+}
+
+fn verified_key(connection: &quinn::Connection) -> Result<String, Error> {
+    let protocol = connection
+        .handshake_data()
+        .and_then(|data| data.downcast::<HandshakeData>().ok())
+        .and_then(|data| data.protocol);
+    check_alpn(protocol.as_deref())?;
+    let certificates = connection
+        .peer_identity()
+        .and_then(|identity| identity.downcast::<Vec<CertificateDer<'static>>>().ok());
+    Ok(peer_key(certificates.as_deref().map(Vec::as_slice))?)
+}
+
+/// Serves QUIC clients until the endpoint closes.
+pub(super) async fn serve(endpoint: quinn::Endpoint, connections: mpsc::Sender<Connection>) {
+    while let Some(incoming) = endpoint.accept().await {
+        tokio::spawn(take_in(accept(incoming, endpoint.clone()), connections.clone()));
+    }
+}
+
+pub(super) async fn accept(incoming: quinn::Incoming, endpoint: quinn::Endpoint) -> Result<Connection, Error> {
+    let connection = incoming.await?;
+    let key = verified_key(&connection)?;
+    let (mut send, mut recv) = connection.accept_bi().await?;
+    host_preamble(&mut recv, &mut send).await?;
+    Ok(start(connection, endpoint, send, recv, true, key, Peer::Client))
+}
+
+fn start(
+    connection: quinn::Connection,
+    endpoint: quinn::Endpoint,
+    control: SendStream,
+    recv: RecvStream,
+    post_quantum: bool,
+    key: String,
+    peer: Peer,
+) -> Connection {
+    let _ = control.set_priority(CONTROL_PRIORITY);
+    let address = connection.remote_address();
+    let link = Link::new(peer);
+    let (pong, pongs) = watch::channel(None);
+    let (audio_reliable_tx, audio_reliable_rx) = mpsc::channel(RELIABLE_AUDIO_QUEUE);
+    let route = Route {
+        connection: connection.clone(),
+        link: link.clone(),
+        control: Mutex::new(control),
+        pong,
+        audio_reliable: audio_reliable_tx,
+        sequence: AtomicU32::new(0),
+        buttons: AtomicU16::new(NO_BUTTONS),
+        keyframes: watch::Sender::new(0),
+    };
+    let sender = Sender::new(super::Route::Quic(route), link.clone());
+    let (frames, frames_receiver) = mpsc::channel(QUEUE);
+    let handles = vec![
+        tokio::spawn(read_control(recv, sender.clone(), frames.clone(), connection.clone())),
+        tokio::spawn(write_pongs(sender.clone(), pongs)),
+        tokio::spawn(write_reliable_audio(connection.clone(), audio_reliable_rx)),
+        tokio::spawn(read_datagrams(connection.clone(), frames.clone(), link.clone())),
+        tokio::spawn(read_uni_streams(connection.clone(), frames, link)),
+    ];
+    let tasks = Tasks { handles, quic: Some((connection, endpoint)) };
+    super::connection(Carrier::Quic, post_quantum, key, address, sender, frames_receiver, tasks)
+}
+
+pub(super) struct Route {
+    connection: quinn::Connection,
+    link: Arc<Link>,
+    control: Mutex<SendStream>,
+    /// The one pong waiting for the control stream.
+    pong: watch::Sender<Option<Frame>>,
+    /// Ordered queue feeding the persistent high-priority unidirectional reliable audio stream.
+    audio_reliable: mpsc::Sender<Frame>,
+    /// Counts the datagrams sent. An end sends them on one channel only: a host audio, a client input.
+    sequence: AtomicU32,
+    /// The buttons of the last pointer event sent, `NO_BUTTONS` before the first.
+    buttons: AtomicU16,
+    /// Counts keyframes sent; a video stream still open when it moves on is reset.
+    keyframes: watch::Sender<u64>,
+}
+
+impl Route {
+    pub(super) async fn send(&self, frame: Frame) -> Result<(), Error> {
+        match frame.channel {
+            Channel::Video => self.send_video(frame).await,
+            Channel::Audio => self.send_datagram(frame),
+            Channel::Input if self.holds_buttons(&frame.payload) && self.fits(frame.payload.len()) => {
+                self.send_datagram(frame)
+            }
+            _ => self.send_control(frame).await,
+        }
+    }
+
+    pub(super) fn try_send_audio(&self, frame: Frame) -> Result<(), Error> {
+        self.send_datagram(frame)
+    }
+
+    pub(super) fn try_send_audio_reliable(&self, frame: Frame) -> Result<(), Error> {
+        self.audio_reliable.try_send(frame).map_err(|error| match error {
+            mpsc::error::TrySendError::Full(_) => Error::QuicConfig("reliable audio queue full".into()),
+            mpsc::error::TrySendError::Closed(_) => Error::Closed,
+        })
+    }
+
+    pub(super) fn pong(&self, pong: Frame) {
+        self.pong.send_replace(Some(pong));
+    }
+
+    pub(super) fn rtt(&self) -> Duration {
+        self.connection.rtt()
+    }
+
+    async fn send_control(&self, frame: Frame) -> Result<(), Error> {
+        let (header, payload) = frame.wire();
+        self.control.lock().await.write_all_chunks(&mut [Bytes::copy_from_slice(&header), payload]).await?;
+        Ok(())
+    }
+
+    /// Whether `payload` is a pointer event with the same buttons as the pointer event before it. A button press or
+    /// release must not be lost, so it goes on the control stream.
+    fn holds_buttons(&self, payload: &[u8]) -> bool {
+        let Some(buttons) = pointer_buttons(payload) else {
+            return false;
+        };
+        self.buttons.swap(u16::from(buttons), Ordering::Relaxed) == u16::from(buttons)
+    }
+
+    fn datagram_limit(&self) -> usize {
+        self.connection.max_datagram_size().unwrap_or(0).min(MAX_DATAGRAM)
+    }
+
+    fn fits(&self, payload_len: usize) -> bool {
+        wire::DATAGRAM_HEADER_LEN + payload_len <= self.datagram_limit()
+    }
+
+    fn send_datagram(&self, frame: Frame) -> Result<(), Error> {
+        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
+        let bytes = Datagram { channel: frame.channel, sequence, payload: frame.payload }.encode();
+        if bytes.len() > self.datagram_limit() {
+            return Err(Error::DatagramTooLarge(bytes.len()));
+        }
+        self.connection.send_datagram(bytes.into())?;
+        Ok(())
+    }
+
+    /// Opens the packet's stream and returns; the packet is written in the background, as one `video` frame and
+    /// never in parts, so a large picture never holds up the next. A keyframe resets the streams of every picture
+    /// before it still being sent. The packet counts toward the video backlog until the client has all of it, or
+    /// its stream is reset.
+    async fn send_video(&self, frame: Frame) -> Result<(), Error> {
+        if frame.payload.first().is_some_and(|flags| flags & 1 != 0) {
+            self.keyframes.send_modify(|count| *count += 1);
+        }
+        let mut stream = self.connection.open_uni().await?;
+        let _ = stream.set_priority(VIDEO_PRIORITY);
+        let mut replaced = self.keyframes.subscribe();
+        let link = self.link.clone();
+        link.video_backlog.fetch_add(frame.payload.len(), Ordering::Relaxed);
+        tokio::spawn(async move {
+            let (header, payload) = frame.wire();
+            let mut chunks = [Bytes::copy_from_slice(&header), payload];
+            let delivered = stream.stopped();
+            let deliver = async {
+                stream.write_all_chunks(&mut chunks).await.ok()?;
+                stream.finish().ok()?;
+                delivered.await.ok()
+            };
+            let reset = tokio::select! {
+                _ = deliver => false,
+                changed = replaced.changed() => changed.is_ok(),
+            };
+            if reset {
+                let _ = stream.reset(VarInt::from_u32(0));
+            }
+            link.video_backlog.fetch_sub(frame.payload.len(), Ordering::Relaxed);
+        });
+        Ok(())
+    }
+}
+
+async fn read_control(
+    recv: RecvStream,
+    sender: Sender,
+    frames: mpsc::Sender<Received>,
+    connection: quinn::Connection,
+) {
+    let error = read_frames(recv, &sender, &frames).await;
+    fail(&connection, &frames, error).await;
+}
+
+/// Writes the pong waiting to go out. The control stream's reader never writes one itself, so a peer that pings
+/// without reading holds up only this.
+async fn write_pongs(sender: Sender, mut pongs: watch::Receiver<Option<Frame>>) {
+    while pongs.changed().await.is_ok() {
+        let Some(pong) = pongs.borrow_and_update().clone() else {
+            continue;
+        };
+        if sender.send(pong).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Lazily opens one persistent high-priority unidirectional stream on the first `qualityPriority` audio packet and
+/// streams subsequent reliable audio frames sequentially without head-of-line blocking behind video.
+async fn write_reliable_audio(connection: quinn::Connection, mut rx: mpsc::Receiver<Frame>) {
+    let mut stream: Option<SendStream> = None;
+    while let Some(frame) = rx.recv().await {
+        if stream.is_none() {
+            let Ok(opened) = connection.open_uni().await else {
+                return;
+            };
+            let _ = opened.set_priority(AUDIO_PRIORITY);
+            stream = Some(opened);
+        }
+        if let Some(active) = stream.as_mut() {
+            let (header, payload) = frame.wire();
+            if active.write_all_chunks(&mut [Bytes::copy_from_slice(&header), payload]).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// Reports `error` and, for a protocol error, closes the connection: the reader closes (section 4).
+async fn fail(connection: &quinn::Connection, frames: &mpsc::Sender<Received>, error: Error) {
+    if error.is_protocol_error() {
+        connection.close(VarInt::from_u32(PROTOCOL_ERROR), b"protocol error");
+    }
+    let _ = frames.send(Err(error)).await;
+}
+
+enum UniOutcome {
+    Video(Option<Result<(Frame, Duration), wire::Error>>),
+    AudioStream { stream: RecvStream, decoder: FrameDecoder },
+}
+
+/// Accepts unidirectional streams from the peer: one-shot video packet streams (reordered by `sequence`) and the
+/// persistent ordered reliable audio stream (host -> client in `qualityPriority` mode).
+async fn read_uni_streams(connection: quinn::Connection, frames: mpsc::Sender<Received>, link: Arc<Link>) {
+    let mut readers = JoinSet::new();
+    let mut audio_readers = JoinSet::new();
+    let mut order = VideoOrder::default();
+    loop {
+        let read = tokio::select! {
+            stream = connection.accept_uni() => {
+                let Ok(stream) = stream else {
+                    return;
+                };
+                readers.spawn(read_uni_first(stream, link.clone()));
+                continue;
+            }
+            Some(read) = readers.join_next() => read,
+            Some(_) = audio_readers.join_next(), if !audio_readers.is_empty() => continue,
+        };
+        let outcome = match read {
+            Ok(outcome) => outcome,
+            Err(_) => continue,
+        };
+        let video_result = match outcome {
+            UniOutcome::AudioStream { stream, decoder } => {
+                audio_readers.spawn(read_reliable_audio_rest(
+                    stream,
+                    decoder,
+                    connection.clone(),
+                    frames.clone(),
+                    link.clone(),
+                ));
+                continue;
+            }
+            UniOutcome::Video(res) => res,
+        };
+        let ready = match video_result {
+            Some(Ok((frame, took))) => order.take(frame, took),
+            Some(Err(error)) => Err(error),
+            // The peer reset a picture it no longer wants delivered, or the connection went away.
+            None => continue,
+        };
+        let ready = match ready {
+            Ok(ready) => ready,
+            Err(error) => return fail(&connection, &frames, Error::Wire(error)).await,
+        };
+        for received in ready {
+            if frames.send(Ok(received)).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// Inspects the first chunk of an incoming unidirectional stream to classify it as either the persistent reliable audio
+/// stream (`Channel::Audio`, host -> client only) or a one-shot video packet stream (`Channel::Video`).
+async fn read_uni_first(mut stream: RecvStream, link: Arc<Link>) -> UniOutcome {
+    let mut decoder = FrameDecoder::new(link.peer);
+    let (first_chunk, began) = loop {
+        match stream.read_chunk(READ_AHEAD, true).await {
+            Ok(Some(chunk)) => {
+                link.received.touch();
+                if chunk.bytes.is_empty() {
+                    continue;
+                }
+                break (chunk, Instant::now());
+            }
+            Ok(None) => return UniOutcome::Video(None),
+            Err(_) => return UniOutcome::Video(None),
+        }
+    };
+
+    let channel_byte = first_chunk.bytes[0];
+    if channel_byte == Channel::Audio as u8 {
+        if !Channel::Audio.sent_by(link.peer) {
+            return UniOutcome::Video(Some(Err(wire::Error::UnexpectedChannel(Channel::Audio))));
+        }
+        decoder.push(&first_chunk.bytes);
+        return UniOutcome::AudioStream { stream, decoder };
+    }
+
+    decoder.push(&first_chunk.bytes);
+    if decoder.pending() > HEADER_LEN + MAX_PAYLOAD {
+        return UniOutcome::Video(Some(Err(wire::Error::Oversize {
+            channel: Channel::Video,
+            length: decoder.pending(),
+        })));
+    }
+    if channel_byte != Channel::Video as u8 {
+        match decoder.next_wire_frame() {
+            Ok(Some(frame)) => return UniOutcome::Video(Some(Err(wire::Error::UnexpectedChannel(frame.channel)))),
+            Ok(None) => {}
+            Err(error) => return UniOutcome::Video(Some(Err(error))),
+        }
+    }
+
+    loop {
+        match stream.read_chunk(READ_AHEAD, true).await {
+            Ok(Some(chunk)) => {
+                link.received.touch();
+                decoder.push(&chunk.bytes);
+                if decoder.pending() > HEADER_LEN + MAX_PAYLOAD {
+                    return UniOutcome::Video(Some(Err(wire::Error::Oversize {
+                        channel: Channel::Video,
+                        length: decoder.pending(),
+                    })));
+                }
+                if channel_byte != Channel::Video as u8 {
+                    match decoder.next_wire_frame() {
+                        Ok(Some(frame)) => {
+                            return UniOutcome::Video(Some(Err(wire::Error::UnexpectedChannel(frame.channel))));
+                        }
+                        Ok(None) => {}
+                        Err(error) => return UniOutcome::Video(Some(Err(error))),
+                    }
+                }
+            }
+            Ok(None) => break,
+            Err(_) => return UniOutcome::Video(None),
+        }
+    }
+    let took = began.elapsed();
+    UniOutcome::Video(Some(decoder.only_frame().and_then(|frame| match frame.channel {
+        Channel::Video => Ok((frame, took)),
+        other => Err(wire::Error::UnexpectedChannel(other)),
+    })))
+}
+
+/// Continuously drains frames from a persistent reliable `Channel::Audio` unidirectional stream.
+async fn read_reliable_audio_rest(
+    mut stream: RecvStream,
+    mut decoder: FrameDecoder,
+    connection: quinn::Connection,
+    frames: mpsc::Sender<Received>,
+    link: Arc<Link>,
+) {
+    loop {
+        loop {
+            match decoder.next_wire_frame() {
+                Ok(Some(frame)) => {
+                    if frame.channel != Channel::Audio {
+                        return fail(
+                            &connection,
+                            &frames,
+                            Error::Wire(wire::Error::UnexpectedChannel(frame.channel)),
+                        )
+                        .await;
+                    }
+                    if frames.send(Ok((frame, Duration::ZERO))).await.is_err() {
+                        return;
+                    }
+                }
+                Ok(None) => break,
+                Err(error) => return fail(&connection, &frames, Error::Wire(error)).await,
+            }
+        }
+        match stream.read_chunk(READ_AHEAD, true).await {
+            Ok(Some(chunk)) => {
+                link.received.touch();
+                decoder.push(&chunk.bytes);
+            }
+            Ok(None) => {
+                if decoder.pending() > 0 {
+                    fail(&connection, &frames, Error::Wire(wire::Error::Truncated)).await;
+                }
+                return;
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+/// Puts video packets back in `sequence` order: on QUIC each has its own stream, and a short picture finishes before
+/// the long one sent ahead of it.
+#[derive(Default)]
+struct VideoOrder {
+    /// The sequence of the picture to hand on next.
+    next: u32,
+    /// Pictures that finished before one sent ahead of them, and how many bytes they hold.
+    held: HashMap<u32, (Frame, Duration)>,
+    held_bytes: usize,
+}
+
+impl VideoOrder {
+    /// Takes a packet that finished, and gives the packets that can be handed on now, in order. A keyframe ahead of
+    /// the picture awaited is handed on at once: its sender reset the streams of the pictures before it, which will
+    /// never finish, and nothing before a keyframe is of use after it. A peer whose pictures wait for one that never
+    /// comes, and no keyframe after it, would have them held without end, so they may hold one packet's worth at most.
+    fn take(&mut self, frame: Frame, took: Duration) -> Result<Vec<(Frame, Duration)>, wire::Error> {
+        let (keyframe, sequence) =
+            keyframe_and_sequence(&frame.payload).ok_or(wire::Error::Malformed(Channel::Video))?;
+        if sequence != self.next {
+            // Its turn has passed: a keyframe sent after it was handed on already.
+            if !is_newer(sequence, self.next) {
+                return Ok(Vec::new());
+            }
+            if !keyframe {
+                self.held_bytes += frame.payload.len();
+                if self.held_bytes > MAX_PAYLOAD {
+                    return Err(wire::Error::Oversize { channel: Channel::Video, length: self.held_bytes });
+                }
+                self.held.insert(sequence, (frame, took));
+                return Ok(Vec::new());
+            }
+            self.held.retain(|held, _| is_newer(*held, sequence));
+            self.held_bytes = self.held.values().map(|(held, _)| held.payload.len()).sum();
+        }
+        self.next = sequence.wrapping_add(1);
+        let mut ready = vec![(frame, took)];
+        while let Some(held) = self.held.remove(&self.next) {
+            self.held_bytes -= held.0.payload.len();
+            ready.push(held);
+            self.next = self.next.wrapping_add(1);
+        }
+        Ok(ready)
+    }
+}
+
+/// Passes on the datagrams of the one channel the peer sends them on, in order, dropping any older than one already
+/// passed on. A datagram on any other channel is a protocol error.
+async fn read_datagrams(connection: quinn::Connection, frames: mpsc::Sender<Received>, link: Arc<Link>) {
+    let taken = match link.peer {
+        Peer::Client => Channel::Input,
+        Peer::Host => Channel::Audio,
+    };
+    let mut last = None;
+    while let Ok(bytes) = connection.read_datagram().await {
+        let datagram = match Datagram::decode(bytes) {
+            Ok(datagram) if datagram.channel == taken => datagram,
+            Ok(datagram) => {
+                return fail(&connection, &frames, Error::Wire(wire::Error::UnexpectedChannel(datagram.channel))).await;
+            }
+            Err(error) => return fail(&connection, &frames, Error::Wire(error)).await,
+        };
+        link.received.touch();
+        if last.is_some_and(|previous| !is_newer(datagram.sequence, previous)) {
+            continue;
+        }
+        last = Some(datagram.sequence);
+        if frames.send(Ok((datagram.into_frame(), Duration::ZERO))).await.is_err() {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::video::VideoPacket;
+
+    fn picture(keyframe: bool, sequence: u32) -> Frame {
+        let packet = VideoPacket::new(keyframe, sequence, 0, &[b"unit".as_slice()]).unwrap();
+        Frame::new(Channel::Video, packet.encode()).unwrap()
+    }
+
+    /// The sequences `order` hands on when the picture finishes.
+    fn take(order: &mut VideoOrder, keyframe: bool, sequence: u32) -> Vec<u32> {
+        let ready = order.take(picture(keyframe, sequence), Duration::ZERO).unwrap();
+        ready.iter().map(|(frame, _)| keyframe_and_sequence(&frame.payload).unwrap().1).collect()
+    }
+
+    #[test]
+    fn pictures_in_order_pass_straight_through() {
+        let mut order = VideoOrder::default();
+        assert_eq!(take(&mut order, true, 0), [0u32]);
+        assert_eq!(take(&mut order, false, 1), [1u32]);
+        assert_eq!(take(&mut order, false, 2), [2u32]);
+    }
+
+    #[test]
+    fn pictures_that_finish_early_wait_their_turn() {
+        let mut order = VideoOrder::default();
+        assert_eq!(take(&mut order, false, 2), Vec::<u32>::new());
+        assert_eq!(take(&mut order, false, 1), Vec::<u32>::new());
+        assert_eq!(take(&mut order, true, 0), [0u32, 1, 2]);
+        assert_eq!(take(&mut order, false, 4), Vec::<u32>::new());
+        assert_eq!(take(&mut order, false, 3), [3u32, 4]);
+    }
+
+    #[test]
+    fn a_keyframe_ahead_goes_at_once_and_drops_what_came_before_it() {
+        let mut order = VideoOrder::default();
+        assert_eq!(take(&mut order, true, 0), [0u32]);
+        // 1 never finishes: its stream was reset when keyframe 4 went out.
+        assert_eq!(take(&mut order, false, 2), Vec::<u32>::new());
+        assert_eq!(take(&mut order, false, 5), Vec::<u32>::new());
+        assert_eq!(take(&mut order, true, 4), [4u32, 5]);
+        // 3 finished late after all, and 2 was dropped with it.
+        assert_eq!(take(&mut order, false, 3), Vec::<u32>::new());
+        assert_eq!(take(&mut order, false, 6), [6u32]);
+        assert!(order.held.is_empty());
+        assert_eq!(order.held_bytes, 0);
+    }
+
+    #[test]
+    fn pictures_held_for_one_that_never_comes_may_hold_a_packets_worth() {
+        let mut order = VideoOrder::default();
+        let big = vec![0u8; MAX_PAYLOAD / 2 - 64];
+        let held = |sequence| {
+            let packet = VideoPacket::new(false, sequence, 0, &[big.as_slice()]).unwrap();
+            Frame::new(Channel::Video, packet.encode()).unwrap()
+        };
+        assert_eq!(order.take(held(1), Duration::ZERO), Ok(Vec::new()));
+        assert_eq!(order.take(held(2), Duration::ZERO), Ok(Vec::new()));
+        assert!(matches!(order.take(held(3), Duration::ZERO), Err(wire::Error::Oversize { .. })));
+    }
+
+    #[test]
+    fn sequences_wrap() {
+        let mut order = VideoOrder { next: u32::MAX, ..VideoOrder::default() };
+        assert_eq!(take(&mut order, false, 0), Vec::<u32>::new());
+        assert_eq!(take(&mut order, false, u32::MAX), [u32::MAX, 0]);
+        assert_eq!(take(&mut order, false, 1), [1u32]);
+    }
+
+    #[test]
+    fn a_video_frame_too_short_for_its_header_is_malformed() {
+        let short = Frame::new(Channel::Video, vec![1u8; 12]).unwrap();
+        assert_eq!(VideoOrder::default().take(short, Duration::ZERO), Err(wire::Error::Malformed(Channel::Video)));
+    }
+}

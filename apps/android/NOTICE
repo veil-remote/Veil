@@ -1,0 +1,22 @@
+Veil for Android (`apps/android/`)
+Copyright (c) 2026 Veil Contributors
+
+The Veil Android client application source code and Kotlin `:protocol` module
+in this directory are licensed under the MIT License (see LICENSE).
+
+This directory also includes compiled transport artifacts and generated UniFFI
+bindings built from `core/` in this monorepo (https://github.com/veil-remote/Veil),
+derived from hiouttime/PinnaceHost v0.1.4 and licensed under the Apache License,
+Version 2.0:
+
+- app/src/main/jniLibs/arm64-v8a/libpinnace_ffi.so
+- app/src/main/java/uniffi/pinnace_ffi/pinnace_ffi.kt
+  Built from `core/` via `bash core/ffi/build-android.sh` (Apache-2.0).
+
+- protocol/
+  Implements the wire protocol and optional `veil-ext/1` capability extensions
+  compatible with PinnaceHost v0.1.4 and VeilHost, as well as Cloudflare
+  remote-signaling interoperability (`CloudflareOAuth`, `CloudflareApi`,
+  `CloudflareModels`).
+
+See the repository root `NOTICE` and `THIRD_PARTY_NOTICES.md` for full details.

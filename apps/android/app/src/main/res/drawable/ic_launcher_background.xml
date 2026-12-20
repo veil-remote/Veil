@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Full obsidian base (#0A0E17) -->
+    <path
+        android:fillColor="#0A0E17"
+        android:pathData="M0,0 L108,0 L108,108 L0,108 Z" />
+    <!-- Overlapping diagonal veil folds matching iOS Icon-1024.png mapped 1:1 into 72dp center -->
+    <path
+        android:fillColor="#383D48"
+        android:pathData="M27.38,0 L108,0 L108,108 L84.81,108 Z" />
+    <path
+        android:fillColor="#777D88"
+        android:pathData="M33.95,0 L108,0 L108,108 L84.84,108 Z" />
+    <path
+        android:fillColor="#A7ADB7"
+        android:pathData="M45.52,0 L108,0 L108,108 L91.13,108 Z" />
+</vector>

@@ -1,0 +1,26 @@
+VeilHost (`host/`)
+Copyright 2026 Veil Contributors
+
+This component is a derivative work (fork) of PinnaceHost
+(https://github.com/hiouttime/PinnaceHost), originally based on
+PinnaceHost v0.1.4 and licensed under the Apache License, Version 2.0.
+
+Original Work Attribution:
+  PinnaceHost — Copyright 2026 PinnaceHost Contributors (hiouttime)
+  Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Summary of Modifications in VeilHost (relative to PinnaceHost v0.1.4):
+  - Pure black privacy screen cover (`Color.black`) preserving
+    `CGShieldingWindowLevel`, pointer hiding, and pass-through behavior.
+  - Backward-compatible v0.1.4 wire protocol extensions via `hostFeatures` /
+    extension bottle while keeping `ControlResponse.hello` on baseline v1.
+  - Safe Full Desktop Mode using Tier 2 direct capture of `CGMainDisplayID()`.
+  - Tap-only 48 kHz high-fidelity audio pipeline and reliable QUIC
+    `qualityPriority` audio transport mode.
+  - Disconnect active media pause with bounded mute-hold.
+  - Live launcher/window lifecycle sync, AX guards, and stage recovery.
+  - macOS 15+ compatibility and Intel `x86_64` universal binary adaptations.
+  - Monorepo `HostUpdater` filtering `host-v*` releases from
+    `https://github.com/veil-remote/Veil` (in-place overwrite disabled).
+
+See the repository root `NOTICE` and `THIRD_PARTY_NOTICES.md` for full details.

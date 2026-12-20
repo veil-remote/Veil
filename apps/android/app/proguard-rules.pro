@@ -1,0 +1,11 @@
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.** { *; }
+-keep class * extends com.sun.jna.Structure { *; }
+-keepclassmembers class * extends com.sun.jna.Structure { public <fields>; }
+-keep class uniffi.pinnace_ffi.** { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
+-dontwarn com.sun.jna.**
+-dontwarn java.awt.**
+-dontwarn java.beans.**
+-dontwarn java.lang.instrument.**
+-dontwarn javax.naming.**

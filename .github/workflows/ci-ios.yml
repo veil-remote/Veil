@@ -1,0 +1,52 @@
+name: CI iOS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'core/**'
+      - 'packages/PinnaceProtocol/**'
+      - 'packages/PinnaceCore/**'
+      - 'apps/ios/**'
+      - '.github/workflows/ci-ios.yml'
+  pull_request:
+    paths:
+      - 'core/**'
+      - 'packages/PinnaceProtocol/**'
+      - 'packages/PinnaceCore/**'
+      - 'apps/ios/**'
+      - '.github/workflows/ci-ios.yml'
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+
+      - name: Build Apple XCFramework
+        run: zsh core/ffi/build-apple.sh
+
+      - name: Generate iOS Xcode project
+        working-directory: apps/ios
+        run: xcodegen generate
+
+      - name: Build generic iOS target (unsigned)
+        run: |
+          xcodebuild build \
+            -project apps/ios/PinnaceClient.xcodeproj \
+            -scheme PinnaceClient \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO

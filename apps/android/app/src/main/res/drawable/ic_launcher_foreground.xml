@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Tapered diagonal light-slit centered inside 66dp safe zone (max r ~ 29.0dp) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M40.18,28.41 L40.61,28.41 L54.67,54.00 L67.78,79.56 L67.36,79.56 L53.33,54.00 Z" />
+</vector>

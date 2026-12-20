@@ -1,0 +1,22 @@
+// Copy this file to Config/Local.xcconfig (gitignored) to supply local signing
+// and optional integration settings without committing them to git.
+
+// Your Apple Developer Team ID (leave empty for unsigned/ad-hoc community builds).
+// DEVELOPMENT_TEAM = ABCDE12345
+
+// Reverse-DNS bundle identifier prefix (combined with .pinnace.host).
+// PINNACE_BUNDLE_ID_PREFIX = com.yourname
+
+// Optional entitlements file for iCloud/CloudKit container access.
+// PINNACE_HOST_ENTITLEMENTS = Config/Local.entitlements
+
+// Public Cloudflare OAuth Client ID (PKCE public client, not a secret).
+// Host uses the local loopback redirect http://127.0.0.1 (RFC 8252) with no path.
+// Required grants/scopes: authorization_code (PKCE, token auth "none"), refresh_token,
+// and offline_access plus the scopes listed in CloudflareOAuth.defaultScopes.
+// PINNACE_CLOUDFLARE_CLIENT_ID = <your-cloudflare-oauth-client-id>
+
+// Whether to embed PinnaceCamera.systemextension into the app bundle:
+// "auto" (default) embeds only when DEVELOPMENT_TEAM is non-empty;
+// set "YES" to force embedding or "NO" to skip embedding.
+// VEILHOST_EMBED_CAMERA = auto

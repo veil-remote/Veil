@@ -1,0 +1,28 @@
+Veil Core (`core/`)
+Copyright 2026 Veil Contributors
+
+This component is a derivative work (fork) of PinnaceHost
+(https://github.com/hiouttime/PinnaceHost), originally based on
+PinnaceHost v0.1.4 and licensed under the Apache License, Version 2.0.
+
+Original Work Attribution:
+  PinnaceHost — Copyright 2026 PinnaceHost Contributors (hiouttime)
+  Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Summary of Modifications (relative to PinnaceHost v0.1.4):
+  - Backward-compatible `veil-ext/1` protocol extensions, high-fidelity
+    audio framing, full-desktop negotiation, and extended input messages.
+  - Cloudflare TURN-over-TLS relay fallback (`turn_tls`) and tailnet
+    STUN/DERP connectivity fixes.
+  - `utun` bypass interface scoping via `socket2` (`IP_BOUND_IF` /
+    `IPV6_BOUND_IF`) and Fake-IP (`198.18.0.0/15`) filtering.
+  - Apple universal (`arm64` + `x86_64`) macOS build support in
+    `core/ffi/build-apple.sh`.
+  - Android `target_os = "android"` `cfg` guards and `core/ffi/build-android.sh`
+    (with 16 KB ELF alignment and UniFFI 0.33.0 duplicate `close()` patch).
+
+Vendored Crates (`core/vendor/`):
+  - `nix` (MIT License, Copyright (c) 2015 Carl Lerche + nix-rust Authors)
+  - `webrtc-ice` (Apache-2.0 OR MIT, Copyright (c) 2021 WebRTC.rs)
+
+See the repository root `NOTICE` and `THIRD_PARTY_NOTICES.md` for full details.

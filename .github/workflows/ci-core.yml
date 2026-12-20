@@ -1,0 +1,32 @@
+name: CI Core
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'core/**'
+      - 'host/Protocol/vectors/**'
+      - '.github/workflows/ci-core.yml'
+  pull_request:
+    paths:
+      - 'core/**'
+      - 'host/Protocol/vectors/**'
+      - '.github/workflows/ci-core.yml'
+
+jobs:
+  test-core:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core -> target
+
+      - name: Run Rust unit & vector tests
+        working-directory: core
+        run: cargo test

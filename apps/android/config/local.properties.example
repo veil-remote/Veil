@@ -1,0 +1,12 @@
+# Optional local overrides for Cloudflare OAuth one-click sign-in and Release APK signing.
+# Copy this file to config/local.properties (gitignored) and fill in your values.
+# Leave VEIL_CLOUDFLARE_CLIENT_ID empty to build with manual Cloudflare Scoped API Token fallback only.
+
+VEIL_CLOUDFLARE_CLIENT_ID=
+VEIL_CLOUDFLARE_REDIRECT_URL=https://veil-remote.github.io/auth/cloudflare/callback
+
+# Optional Release APK signing (or pass via environment variables of the same names):
+# VEIL_KEYSTORE_PATH=
+# VEIL_KEYSTORE_PASSWORD=
+# VEIL_KEY_ALIAS=
+# VEIL_KEY_PASSWORD=

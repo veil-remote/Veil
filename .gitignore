@@ -1,46 +1,78 @@
+# macOS
 .DS_Store
-.build/
-DerivedData/
-build/
-*.xcuserdata/
+
+# Xcode
+xcuserdata/
+*.xcuserstate
 *.xcscmblueprint
-*.xccheckout
-*.moved-aside
-*.hmap
-*.ipa
-*.dSYM.zip
-*.dSYM
+DerivedData/
+*.xcarchive
+*.xcresult
+*.dmg
 *.log
 
-# TLA+ / TLC temporary state directories
-states/
+# Swift Package Manager
+.build/
+.swiftpm/
 
-# Local secrets & build overrides
-Config/Local.xcconfig
+# Rust build output
+core/target/
+target/
+
+# Built by core/ffi/build-apple.sh (or scripts/fetch-prebuilt-core.sh)
+# Note: packages/PinnaceCore/Sources/PinnaceCore/PinnaceFFI.swift IS intentionally tracked.
+packages/PinnaceCore/pinnace_ffiFFI.xcframework/
+*.xcframework/
+
+# Gradle & Android build output
+apps/android/.gradle/
+apps/android/.kotlin/
+apps/android/**/build/
+build/
+**/build/
+*.apk
+*.aab
+*.iml
+
+# Local per-developer configuration & secrets
+**/Config/Local.xcconfig
+**/Config/Local.entitlements
 *.local.xcconfig
+**/config/local.properties
+**/Config/Local.properties
+apps/android/local.properties
+keystore.properties
 .env
 .env.*
 
-# Signing & certificates
+# Signing certificates & keys
+*.jks
+*.keystore
 *.p12
 *.cer
 *.pem
 *.key
+*.p8
 *.mobileprovision
 *.provisionprofile
-*.jks
-*.keystore
 AuthKey_*.p8
 
-# Xcode & SwiftPM artifacts
-*.xcarchive
-*.xcresult
-*.xcuserstate
-xcuserdata/
-.swiftpm/
+# Build artifacts & bundles
+*.app/
+*.zip
+*.pkg
+*.ipa
+*.dSYM/
+*.dSYM.zip
 
-# TLA+ / TLC temporary files
+# Editors & misc
+.vscode/
+.idea/
+*.old
+
+# TLA+ / TLC model checker output
+states/
+tlc-meta/
+*_TTrace_*
 MC.tla
 MC.cfg
-*_TTrace_*
-*.old
