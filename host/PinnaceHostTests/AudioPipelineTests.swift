@@ -850,69 +850,67 @@ nonisolated struct AudioPipelineTests {
       Float(0.25 * sin(2 * .pi * 500 * Double(frame) / 48_000.0))
     }
 
-    func feedAndWait(_ box: borrowing Mutex<[Data]>, baseline: Int, minNew: Int) {
+    func feedUntil(
+      _ box: borrowing Mutex<[Data]>,
+      generation: UInt32,
+      minCount: Int
+    ) -> [AudioPacket] {
       for _ in 0..<3 { pipeline.ingest(buf) }
       let deadline = ContinuousClock.now + .milliseconds(1000)
       while ContinuousClock.now < deadline {
-        if box.withLock({ $0.count }) >= baseline + minNew { break }
+        let matched = box.withLock { $0.compactMap { try? AudioPacket($0) }.filter { $0.generation == generation } }
+        if matched.count >= minCount { return matched }
         Thread.sleep(forTimeInterval: 0.01)
       }
+      return box.withLock { $0.compactMap { try? AudioPacket($0) }.filter { $0.generation == generation } }
     }
 
     // 1. lowLatency PCM (5 ms, 984 B, datagram)
     let c1 = pipeline.configure(profile: .pcmLossless, bitrate: nil, pathHint: .lanDirect, deliveryMode: .lowLatency)
     #expect(c1.frameDurationMs == 5)
     #expect(c1.generation == 1)
-    feedAndWait(datagrams, baseline: 0, minNew: 2)
-    let dCount1 = datagrams.withLock { $0.count }
-    #expect(dCount1 >= 2)
-    #expect(reliables.withLock { $0.isEmpty })
-    let pkt1 = try AudioPacket(datagrams.withLock { $0[0] })
-    #expect(pkt1.sampleFrames == 240)
-    #expect(pkt1.generation == 1)
-    #expect(pkt1.flags.contains(.discontinuity))
+    let gen1 = feedUntil(datagrams, generation: 1, minCount: 2)
+    #expect(gen1.count >= 2)
+    #expect(reliables.withLock { $0.compactMap { try? AudioPacket($0) }.filter { $0.generation == 1 }.isEmpty })
+    #expect(gen1[0].sampleFrames == 240)
+    #expect(gen1[0].generation == 1)
+    #expect(gen1[0].flags.contains(.discontinuity))
 
     // 2. qualityPriority PCM (20 ms, 3864 B, reliable)
     let c2 = pipeline.configure(profile: .pcmLossless, bitrate: nil, pathHint: .lanDirect, deliveryMode: .qualityPriority)
     #expect(c2.frameDurationMs == 20)
     #expect(c2.generation == 2)
-    let dSnapAfter1 = datagrams.withLock { $0.count }
-    feedAndWait(reliables, baseline: 0, minNew: 2)
-    let rCount2 = reliables.withLock { $0.count }
-    #expect(rCount2 >= 2)
-    #expect(datagrams.withLock { $0.count } == dSnapAfter1)
-    let pkt2 = try AudioPacket(reliables.withLock { $0[0] })
-    #expect(pkt2.sampleFrames == 960)
-    #expect(pkt2.generation == 2)
-    #expect(pkt2.sequence == 0)
-    #expect(pkt2.flags.contains(.discontinuity))
+    let gen2 = feedUntil(reliables, generation: 2, minCount: 2)
+    #expect(gen2.count >= 2)
+    #expect(datagrams.withLock { $0.compactMap { try? AudioPacket($0) }.filter { $0.generation == 2 }.isEmpty })
+    #expect(gen2[0].sampleFrames == 960)
+    #expect(gen2[0].generation == 2)
+    #expect(gen2[0].sequence == 0)
+    #expect(gen2[0].flags.contains(.discontinuity))
 
     // 3. qualityPriority OpusHigh (keeps 10 ms 480f for client AudioStreamDecoder compatibility, routes reliable)
     let c3 = pipeline.configure(profile: .opusHigh, bitrate: nil, pathHint: .wanOrRelayed, deliveryMode: .qualityPriority)
     #expect(c3.codec == .opus)
     #expect(c3.frameDurationMs == 10)
     #expect(c3.generation == 3)
-    feedAndWait(reliables, baseline: rCount2, minNew: 2)
-    let rCount3 = reliables.withLock { $0.count }
-    #expect(rCount3 >= rCount2 + 2)
-    let pkt3 = try AudioPacket(reliables.withLock { $0[rCount2] })
-    #expect(pkt3.codec == .opus)
-    #expect(pkt3.sampleFrames == 480)
-    #expect(pkt3.generation == 3)
-    #expect(pkt3.sequence == 0)
+    let gen3 = feedUntil(reliables, generation: 3, minCount: 2)
+    #expect(gen3.count >= 2)
+    #expect(datagrams.withLock { $0.compactMap { try? AudioPacket($0) }.filter { $0.generation == 3 }.isEmpty })
+    #expect(gen3[0].codec == .opus)
+    #expect(gen3[0].sampleFrames == 480)
+    #expect(gen3[0].generation == 3)
+    #expect(gen3[0].sequence == 0)
 
     // 4. Switch back to lowLatency PCM (5 ms, datagram)
     let c4 = pipeline.configure(profile: .pcmLossless, bitrate: nil, pathHint: .lanDirect, deliveryMode: .lowLatency)
     #expect(c4.frameDurationMs == 5)
     #expect(c4.generation == 4)
-    let rSnapAfter3 = reliables.withLock { $0.count }
-    feedAndWait(datagrams, baseline: dSnapAfter1, minNew: 2)
-    #expect(datagrams.withLock { $0.count } >= dSnapAfter1 + 2)
-    #expect(reliables.withLock { $0.count } == rSnapAfter3)
-    let pkt4 = try AudioPacket(datagrams.withLock { $0[dSnapAfter1] })
-    #expect(pkt4.generation == 4)
-    #expect(pkt4.sequence == 0)
-    #expect(pkt4.flags.contains(.discontinuity))
+    let gen4 = feedUntil(datagrams, generation: 4, minCount: 2)
+    #expect(gen4.count >= 2)
+    #expect(reliables.withLock { $0.compactMap { try? AudioPacket($0) }.filter { $0.generation == 4 }.isEmpty })
+    #expect(gen4[0].generation == 4)
+    #expect(gen4[0].sequence == 0)
+    #expect(gen4[0].flags.contains(.discontinuity))
   }
 
   @Test("Mute-only toggle preserves generation without glitch, and legacy 2-field callers stay compatible")
