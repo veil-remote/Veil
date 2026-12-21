@@ -57,7 +57,8 @@ jobs:
             -scheme PinnaceHost \
             -destination 'platform=macOS' \
             DEVELOPMENT_TEAM="" \
-            PINNACE_HOST_ENTITLEMENTS=""
+            PINNACE_HOST_ENTITLEMENTS="" \
+            TEST_RUNNER_CI=1
 
       - name: Build universal Release binary
         run: |

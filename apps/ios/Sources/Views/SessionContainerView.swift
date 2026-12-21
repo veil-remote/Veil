@@ -2313,183 +2313,91 @@ public struct SessionContainerView: View {
   private func attachCoreSessionLifecycleObservers<Content: View>(to content: Content) -> some View {
     let isStreaming = session.isActiveStreamingSession || session.receivedVideoFrames > 0
     let isInteractivePairing = session.isInteractivePairingState
-    content
-    .onAppear {
-      HapticFeedback.shared.prepare()
-      session.setAppForegroundActive(scenePhase == .active)
-      configureAutoKeyboardCallbacks()
-      configureExternalDisplayRouting(canvas: canvasControllerBox.controller)
-      ensureFrontLoadedLauncherIfNeeded()
-      if clipboardSyncEnabled != settings.clipboardSyncEnabled {
-        clipboardSyncEnabled = settings.clipboardSyncEnabled
-      }
-      session.setClipboardSyncEnabled(settings.clipboardSyncEnabled)
-      session.applyHostQualitySettings(settings.qualitySettings(for: session.activeHostKey))
-      session.setRemoteCameraEnabled(remoteCameraEnabled)
-      session.setRemoteCameraPosition(RemoteCameraPosition(rawValue: remoteCameraPositionRaw) ?? .front)
-      let targetProfile = settings.preferredAudioProfile.protocolProfile
-      let targetDeliveryMode = settings.audioDeliveryMode
-      let targetMuteHostAudio = settings.muteHostAudio
-      let needsAudioSync = session.preferredAudioProfile != targetProfile
-        || session.preferredAudioDeliveryMode != targetDeliveryMode
-        || session.preferredMuteHostAudio != targetMuteHostAudio
-      if needsAudioSync && session.isActiveStreamingSession && session.supportsHighFidelityAudio {
-        _ = session.setAudioConfig(
-          profile: targetProfile,
-          bitrate: nil,
-          deliveryMode: targetDeliveryMode,
-          muteHostAudio: targetMuteHostAudio
-        )
-      } else {
-        session.setPreferredAudioProfile(targetProfile)
-        session.setPreferredAudioDeliveryMode(targetDeliveryMode)
-        session.setPreferredMuteHostAudio(targetMuteHostAudio)
-      }
-      lifecycleBox.setAllowAudioMixWithOthers(settings.allowAudioMixWithOthers)
-      syncReconnectBannerState()
-      registerScreenshotShareHandler()
+    attachSessionChromeAndAuthObservers(
+      to: attachSessionTasksAndLockObservers(
+        to: attachPrimarySessionStateObservers(to: content),
+        isStreaming: isStreaming
+      ),
+      isStreaming: isStreaming,
+      isInteractivePairing: isInteractivePairing
+    )
+  }
+
+  private func handleSessionAppear() {
+    HapticFeedback.shared.prepare()
+    session.setAppForegroundActive(scenePhase == .active)
+    configureAutoKeyboardCallbacks()
+    configureExternalDisplayRouting(canvas: canvasControllerBox.controller)
+    ensureFrontLoadedLauncherIfNeeded()
+    if clipboardSyncEnabled != settings.clipboardSyncEnabled {
+      clipboardSyncEnabled = settings.clipboardSyncEnabled
     }
-    .onChange(of: session.state) { oldState, newState in
-      syncReconnectBannerState()
-      configureExternalDisplayRouting(canvas: canvasControllerBox.controller)
-      if case .startingSession = oldState, newState == .streaming,
-         session.lockedUser == nil,
-         !externalDisplayCoordinator.isOutputtingToExternalDisplay,
-         !isBuiltInFullDesktopActive,
-         settings.defaultDisplayPreset == .matchScreen
-      {
-        if isPad {
-          reconcilePadFullViewportDisplaySizeIfNeeded(reason: "sessionReadyCatchUp")
-        } else if let latestPixelSize = canvasControllerBox.controller?.lastAppliedViewportPixelSize,
-                  let currentSize = session.displaySize,
-                  ViewportInputCoordinateMapper.isSignificantDisplaySizeChange(from: currentSize, to: latestPixelSize)
-        {
-          session.requestDisplayModeReconfiguration(to: latestPixelSize, reason: "sessionReadyCatchUp")
-        }
-      }
-      if newState == .idle || {
-        if case .failed = newState { return true }
-        return false
-      }() {
-        activePopover = .none
-        showIslandDisconnectConfirm = false
-        editingIslandShortcutSlot = nil
-        if showLibrarySheet {
-          showLibrarySheet = false
-        }
-        autoKeyboardController.reset()
-        externalDisplayCoordinator.detachSession(canvas: canvasControllerBox.controller)
-        resetLocalViewportZoomState(animated: false)
-        lockKeyboardObserver.reset()
-        keyboardOverlapHeight = 0
-        hudWindowController.teardown()
-        dismissWindowLaunchTransition(animated: false)
-      } else {
-        if case .reconnecting = newState {
-          resetLocalViewportZoomState(animated: false)
-        } else if case .startingSession = newState {
-          resetLocalViewportZoomState(animated: false)
-        }
-        ensureFrontLoadedLauncherIfNeeded()
-      }
-    }
-    .onChange(of: session.isAutoReconnecting) { _, isReconnecting in
-      if isReconnecting {
-        resetLocalViewportZoomState(animated: false)
-      }
-      syncReconnectBannerState()
-    }
-    .onChange(of: session.reconnectDialTarget) { _, _ in
-      syncReconnectBannerState()
-    }
-    .onChange(of: session.isLaunchTransitionMaskActive) { wasActive, isNowActive in
-      if wasActive && !isNowActive && activeLaunchTransition != nil {
-        dismissWindowLaunchTransition(animated: true)
-      }
-    }
-    .onChange(of: session.launchState) { _, nextLaunchState in
-      if case .failed = nextLaunchState, activeLaunchTransition != nil {
-        dismissWindowLaunchTransition(animated: true)
-      }
-    }
-    .onDisappear {
-      session.setAppLibraryVisible(false)
-      modeToastTask?.cancel()
-      modeToastTask = nil
-      launchTransitionCleanupTask?.cancel()
-      launchTransitionCleanupTask = nil
-      launchTransitionSafetyTask?.cancel()
-      launchTransitionSafetyTask = nil
-      reconnectBannerHideTask?.cancel()
-      reconnectBannerHideTask = nil
-      isReconnectBannerVisible = false
-      activeLaunchTransition = nil
-      autoKeyboardController.reset()
-      externalDisplayCoordinator.detachSession(canvas: canvasControllerBox.controller)
-      lockKeyboardObserver.reset()
-      keyboardOverlapHeight = 0
-      isContainerPresentationSettled = false
-      if isNativeMenuPresented {
-        isNativeMenuPresented = false
-      }
-      hudWindowController.dismissPresentedContextMenus()
-      hudWindowController.teardown()
-      lifecycleBox.detach()
-      showIslandDisconnectConfirm = false
-      editingIslandShortcutSlot = nil
-      ScreenshotShareCoordinator.shared.clearHandler()
-    }
-    .task(id: session.isActiveStreamingSession) {
-      guard isPad, session.isActiveStreamingSession else { return }
-      await Task.yield()
-      guard !Task.isCancelled else { return }
-      reconcilePadFullViewportDisplaySizeIfNeeded(reason: "sessionReadyCatchUp")
-    }
-    .task(id: isStreaming) {
-      guard isStreaming else {
-        isContainerPresentationSettled = false
-        return
-      }
-      try? await Task.sleep(for: .milliseconds(210))
-      guard !Task.isCancelled else { return }
-      isContainerPresentationSettled = true
-    }
-    .task(id: session.receivedVideoFrames > 0) {
-      guard session.receivedVideoFrames > 0 else {
-        isLiveVideoLayerRevealed = false
-        return
-      }
-      // Allow AVSampleBufferDisplayLayer's async decodeQueue + FigVideoQueue to present its first IOSurface
-      // before fading out the identical decoded keyframe bridge image.
-      try? await Task.sleep(for: .milliseconds(120))
-      guard !Task.isCancelled else { return }
-      withAnimation(.easeOut(duration: 0.16)) {
-        isLiveVideoLayerRevealed = true
-      }
-      lifecycleBox.invalidatePictureInPicturePlaybackState()
-      tryAutoOpenInitialDrawerIfReady()
-    }
-    .onChange(of: session.currentUserConnectionEpoch) { _, newEpoch in
-      autoOpenDrawerGate.syncConnectionEpoch(newEpoch)
-      keyboardAutoShow.reset()
-      autoKeyboardController.reset()
-      lockKeyboardObserver.reset()
-      resetLocalViewportZoomState(animated: false)
-      ensureFrontLoadedLauncherIfNeeded()
-      tryAutoOpenInitialDrawerIfReady()
-    }
-    .onChange(of: session.isInteractivePairingState) { _, _ in
-      ensureFrontLoadedLauncherIfNeeded()
-    }
-    .onChange(of: session.lockedUser == nil) { _, isUnlocked in
-      configureExternalDisplayRouting(canvas: canvasControllerBox.controller)
-      autoKeyboardController.noteOverlayOrLockChanged(
-        isBlocked: !isUnlocked || showLibrarySheet || activePopover != .none || hasAnyModalSheet,
-        isKeyboardVisible: effectiveKeyboardVisible
+    session.setClipboardSyncEnabled(settings.clipboardSyncEnabled)
+    session.applyHostQualitySettings(settings.qualitySettings(for: session.activeHostKey))
+    session.setRemoteCameraEnabled(remoteCameraEnabled)
+    session.setRemoteCameraPosition(RemoteCameraPosition(rawValue: remoteCameraPositionRaw) ?? .front)
+    let targetProfile = settings.preferredAudioProfile.protocolProfile
+    let targetDeliveryMode = settings.audioDeliveryMode
+    let targetMuteHostAudio = settings.muteHostAudio
+    let needsAudioSync = session.preferredAudioProfile != targetProfile
+      || session.preferredAudioDeliveryMode != targetDeliveryMode
+      || session.preferredMuteHostAudio != targetMuteHostAudio
+    if needsAudioSync && session.isActiveStreamingSession && session.supportsHighFidelityAudio {
+      _ = session.setAudioConfig(
+        profile: targetProfile,
+        bitrate: nil,
+        deliveryMode: targetDeliveryMode,
+        muteHostAudio: targetMuteHostAudio
       )
-      if isUnlocked {
-        lockKeyboardObserver.reset()
-        if session.isActiveStreamingSession,
+    } else {
+      session.setPreferredAudioProfile(targetProfile)
+      session.setPreferredAudioDeliveryMode(targetDeliveryMode)
+      session.setPreferredMuteHostAudio(targetMuteHostAudio)
+    }
+    lifecycleBox.setAllowAudioMixWithOthers(settings.allowAudioMixWithOthers)
+    syncReconnectBannerState()
+    registerScreenshotShareHandler()
+  }
+
+  private func handleSessionDisappear() {
+    session.setAppLibraryVisible(false)
+    modeToastTask?.cancel()
+    modeToastTask = nil
+    launchTransitionCleanupTask?.cancel()
+    launchTransitionCleanupTask = nil
+    launchTransitionSafetyTask?.cancel()
+    launchTransitionSafetyTask = nil
+    reconnectBannerHideTask?.cancel()
+    reconnectBannerHideTask = nil
+    isReconnectBannerVisible = false
+    activeLaunchTransition = nil
+    autoKeyboardController.reset()
+    externalDisplayCoordinator.detachSession(canvas: canvasControllerBox.controller)
+    lockKeyboardObserver.reset()
+    keyboardOverlapHeight = 0
+    isContainerPresentationSettled = false
+    if isNativeMenuPresented {
+      isNativeMenuPresented = false
+    }
+    hudWindowController.dismissPresentedContextMenus()
+    hudWindowController.teardown()
+    lifecycleBox.detach()
+    showIslandDisconnectConfirm = false
+    editingIslandShortcutSlot = nil
+    ScreenshotShareCoordinator.shared.clearHandler()
+  }
+
+  @ViewBuilder
+  private func attachPrimarySessionStateObservers<Content: View>(to content: Content) -> some View {
+    content
+      .onAppear {
+        handleSessionAppear()
+      }
+      .onChange(of: session.state) { oldState, newState in
+        syncReconnectBannerState()
+        configureExternalDisplayRouting(canvas: canvasControllerBox.controller)
+        if case .startingSession = oldState, newState == .streaming,
+           session.lockedUser == nil,
            !externalDisplayCoordinator.isOutputtingToExternalDisplay,
            !isBuiltInFullDesktopActive,
            settings.defaultDisplayPreset == .matchScreen
@@ -2503,87 +2411,216 @@ public struct SessionContainerView: View {
             session.requestDisplayModeReconfiguration(to: latestPixelSize, reason: "sessionReadyCatchUp")
           }
         }
-        ensureFrontLoadedLauncherIfNeeded()
-        tryAutoOpenInitialDrawerIfReady()
-      } else {
-        activePopover = .none
-        showIslandDisconnectConfirm = false
-        editingIslandShortcutSlot = nil
-        resetLocalViewportZoomState(animated: false)
-        if showLibrarySheet {
-          showLibrarySheet = false
+        if newState == .idle || {
+          if case .failed = newState { return true }
+          return false
+        }() {
+          activePopover = .none
+          showIslandDisconnectConfirm = false
+          editingIslandShortcutSlot = nil
+          if showLibrarySheet {
+            showLibrarySheet = false
+          }
+          autoKeyboardController.reset()
+          externalDisplayCoordinator.detachSession(canvas: canvasControllerBox.controller)
+          resetLocalViewportZoomState(animated: false)
+          lockKeyboardObserver.reset()
+          keyboardOverlapHeight = 0
+          hudWindowController.teardown()
+          dismissWindowLaunchTransition(animated: false)
+        } else {
+          if case .reconnecting = newState {
+            resetLocalViewportZoomState(animated: false)
+          } else if case .startingSession = newState {
+            resetLocalViewportZoomState(animated: false)
+          }
+          ensureFrontLoadedLauncherIfNeeded()
         }
       }
-    }
-    .onChange(of: session.hasRenderedFirstSampleInCurrentConnection) { _, _ in
-      tryAutoOpenInitialDrawerIfReady()
-    }
-    .onChange(of: session.isTransitionMaskVisible) { _, _ in
-      tryAutoOpenInitialDrawerIfReady()
-    }
-    .onChange(of: session.isReconfiguring) { _, _ in
-      tryAutoOpenInitialDrawerIfReady()
-    }
-    .onChange(of: isContainerPresentationSettled) { _, _ in
-      tryAutoOpenInitialDrawerIfReady()
-    }
-    .preferredColorScheme(isInteractivePairing ? .light : .dark)
-    .presentationBackground(isInteractivePairing ? Color(uiColor: .systemGroupedBackground) : Color.black)
-    .animation(VeilMotion.emphasis, value: isStreaming)
-    .animation(VeilMotion.panel, value: activePopover)
-    .animation(VeilMotion.emphasis, value: session.lockedUser != nil)
-    .animation(VeilMotion.emphasis, value: isReconnectBannerVisible)
-    .animation(VeilMotion.emphasis, value: showIslandDisconnectConfirm)
-    .animation(VeilMotion.emphasis, value: isLaunchErrorCardVisible)
-    .onChange(of: remoteCameraEnabled) { _, enabled in
-      session.setRemoteCameraEnabled(enabled)
-    }
-    .onChange(of: remoteCameraPositionRaw) { _, raw in
-      session.setRemoteCameraPosition(RemoteCameraPosition(rawValue: raw) ?? .front)
-    }
-    .onChange(of: settings.clipboardSyncEnabled) { _, enabled in
-      if clipboardSyncEnabled != enabled {
-        clipboardSyncEnabled = enabled
+      .onChange(of: session.isAutoReconnecting) { _, isReconnecting in
+        if isReconnecting {
+          resetLocalViewportZoomState(animated: false)
+        }
+        syncReconnectBannerState()
       }
-      session.setClipboardSyncEnabled(enabled)
-    }
-    .onChange(of: clipboardSyncEnabled) { _, enabled in
-      if settings.clipboardSyncEnabled != enabled {
-        settings.clipboardSyncEnabled = enabled
+      .onChange(of: session.reconnectDialTarget) { _, _ in
+        syncReconnectBannerState()
       }
-      session.setClipboardSyncEnabled(enabled)
-    }
-    .onChange(of: session.latestToastEvent) { _, event in
-      if let event {
-        showModeToast(event.message, symbol: event.systemImage)
+      .onChange(of: session.isLaunchTransitionMaskActive) { wasActive, isNowActive in
+        if wasActive && !isNowActive && activeLaunchTransition != nil {
+          dismissWindowLaunchTransition(animated: true)
+        }
       }
-    }
-    .onChange(of: session.remoteCursorShape) { _, newShape in
-      canvasControllerBox.controller?.updateRemoteCursorShape(newShape.map(MacCursorShape.init(protocolShape:)))
-    }
-    .onChange(of: session.activeAuthPrompt?.id) { _, _ in
-      syncAutoAuthPromptPresentation()
-    }
-    .onChange(of: session.isActiveStreamingSession) { _, _ in
-      syncAutoAuthPromptPresentation()
-    }
-    .onChange(of: session.lockedUser == nil) { _, _ in
-      syncAutoAuthPromptPresentation()
-    }
-    .onChange(of: session.latestAuthPromptOutcome) { _, outcome in
-      guard let outcome, !outcome.ok, !showMacAuthApprovalSheet else { return }
-      showModeToast(outcome.localizedReason ?? "Mac 认证代批失败", symbol: "exclamationmark.triangle")
-    }
-    .onChange(of: session.textInputEventSequence) { _, _ in
-      handleTextInputEventForAutoShow()
-    }
-    // Also driven by `.task(id:)`, which runs when this view appears as well as when the sequence changes: the host can
-    // report focus while the session view is being rebuilt (connection, drawer, rotation), and a rebuild takes the new
-    // sequence as its baseline, so an `.onChange` alone would silently drop that first focus and leave the keyboard
-    // down for the rest of the session. Both paths go through the same one-shot trigger.
-    .task(id: session.textInputEventSequence) {
-      handleTextInputEventForAutoShow()
-    }
+      .onChange(of: session.launchState) { _, nextLaunchState in
+        if case .failed = nextLaunchState, activeLaunchTransition != nil {
+          dismissWindowLaunchTransition(animated: true)
+        }
+      }
+      .onDisappear {
+        handleSessionDisappear()
+      }
+  }
+
+  @ViewBuilder
+  private func attachSessionTasksAndLockObservers<Content: View>(
+    to content: Content,
+    isStreaming: Bool
+  ) -> some View {
+    content
+      .task(id: session.isActiveStreamingSession) {
+        guard isPad, session.isActiveStreamingSession else { return }
+        await Task.yield()
+        guard !Task.isCancelled else { return }
+        reconcilePadFullViewportDisplaySizeIfNeeded(reason: "sessionReadyCatchUp")
+      }
+      .task(id: isStreaming) {
+        guard isStreaming else {
+          isContainerPresentationSettled = false
+          return
+        }
+        try? await Task.sleep(for: .milliseconds(210))
+        guard !Task.isCancelled else { return }
+        isContainerPresentationSettled = true
+      }
+      .task(id: session.receivedVideoFrames > 0) {
+        guard session.receivedVideoFrames > 0 else {
+          isLiveVideoLayerRevealed = false
+          return
+        }
+        // Allow AVSampleBufferDisplayLayer's async decodeQueue + FigVideoQueue to present its first IOSurface
+        // before fading out the identical decoded keyframe bridge image.
+        try? await Task.sleep(for: .milliseconds(120))
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.16)) {
+          isLiveVideoLayerRevealed = true
+        }
+        lifecycleBox.invalidatePictureInPicturePlaybackState()
+        tryAutoOpenInitialDrawerIfReady()
+      }
+      .onChange(of: session.currentUserConnectionEpoch) { _, newEpoch in
+        autoOpenDrawerGate.syncConnectionEpoch(newEpoch)
+        keyboardAutoShow.reset()
+        autoKeyboardController.reset()
+        lockKeyboardObserver.reset()
+        resetLocalViewportZoomState(animated: false)
+        ensureFrontLoadedLauncherIfNeeded()
+        tryAutoOpenInitialDrawerIfReady()
+      }
+      .onChange(of: session.isInteractivePairingState) { _, _ in
+        ensureFrontLoadedLauncherIfNeeded()
+      }
+      .onChange(of: session.lockedUser == nil) { _, isUnlocked in
+        configureExternalDisplayRouting(canvas: canvasControllerBox.controller)
+        autoKeyboardController.noteOverlayOrLockChanged(
+          isBlocked: !isUnlocked || showLibrarySheet || activePopover != .none || hasAnyModalSheet,
+          isKeyboardVisible: effectiveKeyboardVisible
+        )
+        if isUnlocked {
+          lockKeyboardObserver.reset()
+          if session.isActiveStreamingSession,
+             !externalDisplayCoordinator.isOutputtingToExternalDisplay,
+             !isBuiltInFullDesktopActive,
+             settings.defaultDisplayPreset == .matchScreen
+          {
+            if isPad {
+              reconcilePadFullViewportDisplaySizeIfNeeded(reason: "sessionReadyCatchUp")
+            } else if let latestPixelSize = canvasControllerBox.controller?.lastAppliedViewportPixelSize,
+                      let currentSize = session.displaySize,
+                      ViewportInputCoordinateMapper.isSignificantDisplaySizeChange(from: currentSize, to: latestPixelSize)
+            {
+              session.requestDisplayModeReconfiguration(to: latestPixelSize, reason: "sessionReadyCatchUp")
+            }
+          }
+          ensureFrontLoadedLauncherIfNeeded()
+          tryAutoOpenInitialDrawerIfReady()
+        } else {
+          activePopover = .none
+          showIslandDisconnectConfirm = false
+          editingIslandShortcutSlot = nil
+          resetLocalViewportZoomState(animated: false)
+          if showLibrarySheet {
+            showLibrarySheet = false
+          }
+        }
+      }
+      .onChange(of: session.hasRenderedFirstSampleInCurrentConnection) { _, _ in
+        tryAutoOpenInitialDrawerIfReady()
+      }
+      .onChange(of: session.isTransitionMaskVisible) { _, _ in
+        tryAutoOpenInitialDrawerIfReady()
+      }
+      .onChange(of: session.isReconfiguring) { _, _ in
+        tryAutoOpenInitialDrawerIfReady()
+      }
+      .onChange(of: isContainerPresentationSettled) { _, _ in
+        tryAutoOpenInitialDrawerIfReady()
+      }
+  }
+
+  @ViewBuilder
+  private func attachSessionChromeAndAuthObservers<Content: View>(
+    to content: Content,
+    isStreaming: Bool,
+    isInteractivePairing: Bool
+  ) -> some View {
+    content
+      .preferredColorScheme(isInteractivePairing ? .light : .dark)
+      .presentationBackground(isInteractivePairing ? Color(uiColor: .systemGroupedBackground) : Color.black)
+      .animation(VeilMotion.emphasis, value: isStreaming)
+      .animation(VeilMotion.panel, value: activePopover)
+      .animation(VeilMotion.emphasis, value: session.lockedUser != nil)
+      .animation(VeilMotion.emphasis, value: isReconnectBannerVisible)
+      .animation(VeilMotion.emphasis, value: showIslandDisconnectConfirm)
+      .animation(VeilMotion.emphasis, value: isLaunchErrorCardVisible)
+      .onChange(of: remoteCameraEnabled) { _, enabled in
+        session.setRemoteCameraEnabled(enabled)
+      }
+      .onChange(of: remoteCameraPositionRaw) { _, raw in
+        session.setRemoteCameraPosition(RemoteCameraPosition(rawValue: raw) ?? .front)
+      }
+      .onChange(of: settings.clipboardSyncEnabled) { _, enabled in
+        if clipboardSyncEnabled != enabled {
+          clipboardSyncEnabled = enabled
+        }
+        session.setClipboardSyncEnabled(enabled)
+      }
+      .onChange(of: clipboardSyncEnabled) { _, enabled in
+        if settings.clipboardSyncEnabled != enabled {
+          settings.clipboardSyncEnabled = enabled
+        }
+        session.setClipboardSyncEnabled(enabled)
+      }
+      .onChange(of: session.latestToastEvent) { _, event in
+        if let event {
+          showModeToast(event.message, symbol: event.systemImage)
+        }
+      }
+      .onChange(of: session.remoteCursorShape) { _, newShape in
+        canvasControllerBox.controller?.updateRemoteCursorShape(newShape.map(MacCursorShape.init(protocolShape:)))
+      }
+      .onChange(of: session.activeAuthPrompt?.id) { _, _ in
+        syncAutoAuthPromptPresentation()
+      }
+      .onChange(of: session.isActiveStreamingSession) { _, _ in
+        syncAutoAuthPromptPresentation()
+      }
+      .onChange(of: session.lockedUser == nil) { _, _ in
+        syncAutoAuthPromptPresentation()
+      }
+      .onChange(of: session.latestAuthPromptOutcome) { _, outcome in
+        guard let outcome, !outcome.ok, !showMacAuthApprovalSheet else { return }
+        showModeToast(outcome.localizedReason ?? "Mac 认证代批失败", symbol: "exclamationmark.triangle")
+      }
+      .onChange(of: session.textInputEventSequence) { _, _ in
+        handleTextInputEventForAutoShow()
+      }
+      // Also driven by `.task(id:)`, which runs when this view appears as well as when the sequence changes: the host can
+      // report focus while the session view is being rebuilt (connection, drawer, rotation), and a rebuild takes the new
+      // sequence as its baseline, so an `.onChange` alone would silently drop that first focus and leave the keyboard
+      // down for the rest of the session. Both paths go through the same one-shot trigger.
+      .task(id: session.textInputEventSequence) {
+        handleTextInputEventForAutoShow()
+      }
   }
 
   @ViewBuilder
