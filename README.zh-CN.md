@@ -9,9 +9,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/veil-remote/Veil/releases?q=host-v"><img src="https://img.shields.io/github/v/release/veil-remote/Veil?filter=host-v*&label=VeilHost" alt="VeilHost Release" /></a>
-  <a href="https://github.com/veil-remote/Veil/releases?q=ios-v"><img src="https://img.shields.io/github/v/release/veil-remote/Veil?filter=ios-v*&label=iOS" alt="iOS Release" /></a>
-  <a href="https://github.com/veil-remote/Veil/releases?q=android-v"><img src="https://img.shields.io/github/v/release/veil-remote/Veil?filter=android-v*&label=Android" alt="Android Release" /></a>
+  <a href="https://github.com/veil-remote/Veil/releases/latest"><img src="https://img.shields.io/github/v/release/veil-remote/Veil?label=VeilHost" alt="VeilHost Release" /></a>
+  <a href="https://github.com/veil-remote/Veil/releases/latest"><img src="https://img.shields.io/github/v/release/veil-remote/Veil?label=iOS" alt="iOS Release" /></a>
+  <a href="https://github.com/veil-remote/Veil/releases/latest"><img src="https://img.shields.io/github/v/release/veil-remote/Veil?label=Android" alt="Android Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%26%20Apache%202.0-blue.svg" alt="License: MIT & Apache 2.0" /></a>
 </p>
 
@@ -34,15 +34,15 @@
 
 ## 下载安装
 
-本仓库此后采用按平台前缀独立发版的 Tag 策略：`host-v*`、`ios-v*`、`android-v*`（未来预留 `harmony-v*`）。既有 `v0.1.0` 发布版永久保留在原地址可下载：
+macOS 宿主端（VeilHost）、iOS / iPadOS 与 Android 客户端均已统一在 [`veil-remote/Veil` Releases](https://github.com/veil-remote/Veil/releases/latest) 同版齐发：
 
-| 平台 | 产物 | 当前 `v0.1.0` 下载 | 后续 Monorepo Tag |
+| 平台 | 产物 | 系统要求 | 下载地址 |
 | --- | --- | --- | --- |
-| **macOS 宿主端（VeilHost）** | `VeilHost-*.zip`（macOS 15+，新构建支持 Apple Silicon + Intel 通用包） | [VeilHost v0.1.0](https://github.com/veil-remote/VeilHost/releases/tag/v0.1.0) *（已归档）* | [Veil Releases](https://github.com/veil-remote/Veil/releases) 中的 `host-v*` |
-| **iOS / iPadOS 客户端** | `Veil-*-unsigned.ipa`（iOS 26+ / iPadOS 26+） | [Veil v0.1.0](https://github.com/veil-remote/Veil/releases/tag/v0.1.0) | [Veil Releases](https://github.com/veil-remote/Veil/releases) 中的 `ios-v*` |
-| **Android 客户端** | `Veil-Android-*-arm64-v8a.apk`（Android 8.0+） | [Veil-Android v0.1.0](https://github.com/veil-remote/Veil-Android/releases/tag/v0.1.0) *（已归档）* | [Veil Releases](https://github.com/veil-remote/Veil/releases) 中的 `android-v*` |
+| **macOS 宿主端（VeilHost）** | `VeilHost-v*-macOS-universal.zip` | macOS 15+（Apple Silicon + Intel 通用包） | [最新 Release](https://github.com/veil-remote/Veil/releases/latest) |
+| **iOS / iPadOS 客户端** | `Veil-v*-iOS-unsigned.ipa` | iOS 26+ / iPadOS 26+（需 AltStore / SideStore / Sideloadly 侧载） | [最新 Release](https://github.com/veil-remote/Veil/releases/latest) |
+| **Android 客户端** | `Veil-v*-android-arm64-signed.apk` | Android 8.0+（`arm64-v8a`） | [最新 Release](https://github.com/veil-remote/Veil/releases/latest) |
 
-> **旧仓库已归档：** [`veil-remote/VeilHost`](https://github.com/veil-remote/VeilHost) 与 [`veil-remote/Veil-Android`](https://github.com/veil-remote/Veil-Android) 已设为只读归档，现有 `v0.1.0` 下载链接永久有效；后续开发与发版统一在 `veil-remote/Veil` 进行。
+> **统一主仓发布：** 三端开发与发版均已合并至 [`veil-remote/Veil`](https://github.com/veil-remote/Veil/releases/latest)，原独立旧仓库已归档并由本 Monorepo 全面替代。
 
 ## 核心特性
 

@@ -28,5 +28,4 @@ Copy `config/local.properties.example` to `config/local.properties` (gitignored)
 
 ## Releases
 
-- Upcoming Android releases are published under `android-v*` tags at [`veil-remote/Veil/releases`](https://github.com/veil-remote/Veil/releases).
-- Historical `v0.1.0` remains permanently available at [`veil-remote/Veil-Android/releases/tag/v0.1.0`](https://github.com/veil-remote/Veil-Android/releases/tag/v0.1.0).
+- Android releases are published at [`veil-remote/Veil/releases/latest`](https://github.com/veil-remote/Veil/releases/latest).

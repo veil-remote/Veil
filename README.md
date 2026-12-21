@@ -9,9 +9,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/veil-remote/Veil/releases?q=host-v"><img src="https://img.shields.io/github/v/release/veil-remote/Veil?filter=host-v*&label=VeilHost" alt="VeilHost Release" /></a>
-  <a href="https://github.com/veil-remote/Veil/releases?q=ios-v"><img src="https://img.shields.io/github/v/release/veil-remote/Veil?filter=ios-v*&label=iOS" alt="iOS Release" /></a>
-  <a href="https://github.com/veil-remote/Veil/releases?q=android-v"><img src="https://img.shields.io/github/v/release/veil-remote/Veil?filter=android-v*&label=Android" alt="Android Release" /></a>
+  <a href="https://github.com/veil-remote/Veil/releases/latest"><img src="https://img.shields.io/github/v/release/veil-remote/Veil?label=VeilHost" alt="VeilHost Release" /></a>
+  <a href="https://github.com/veil-remote/Veil/releases/latest"><img src="https://img.shields.io/github/v/release/veil-remote/Veil?label=iOS" alt="iOS Release" /></a>
+  <a href="https://github.com/veil-remote/Veil/releases/latest"><img src="https://img.shields.io/github/v/release/veil-remote/Veil?label=Android" alt="Android Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20%26%20Apache%202.0-blue.svg" alt="License: MIT & Apache 2.0" /></a>
 </p>
 
@@ -34,15 +34,15 @@
 
 ## Downloads
 
-This repository uses platform-prefixed release tags going forward: `host-v*`, `ios-v*`, and `android-v*` (future: `harmony-v*`). Earlier `v0.1.0` releases remain permanently available at their original links:
+All three platforms (macOS Host, iOS / iPadOS, and Android) are published together in [`veil-remote/Veil` Releases](https://github.com/veil-remote/Veil/releases/latest):
 
-| Platform | Artifact | Current `v0.1.0` Download | Upcoming Monorepo Tag |
+| Platform | Artifact | Requirements | Download |
 | --- | --- | --- | --- |
-| **macOS Host (VeilHost)** | `VeilHost-*.zip` (macOS 15+, Apple silicon & Intel universal for new builds) | [VeilHost v0.1.0](https://github.com/veil-remote/VeilHost/releases/tag/v0.1.0) *(archived)* | `host-v*` in [Veil Releases](https://github.com/veil-remote/Veil/releases) |
-| **iOS / iPadOS (Veil)** | `Veil-*-unsigned.ipa` (iOS 26+ / iPadOS 26+) | [Veil v0.1.0](https://github.com/veil-remote/Veil/releases/tag/v0.1.0) | `ios-v*` in [Veil Releases](https://github.com/veil-remote/Veil/releases) |
-| **Android (Veil)** | `Veil-Android-*-arm64-v8a.apk` (Android 8.0+) | [Veil-Android v0.1.0](https://github.com/veil-remote/Veil-Android/releases/tag/v0.1.0) *(archived)* | `android-v*` in [Veil Releases](https://github.com/veil-remote/Veil/releases) |
+| **macOS Host (VeilHost)** | `VeilHost-v*-macOS-universal.zip` | macOS 15+ (Apple silicon & Intel universal) | [Latest Release](https://github.com/veil-remote/Veil/releases/latest) |
+| **iOS / iPadOS (Veil)** | `Veil-v*-iOS-unsigned.ipa` | iOS 26+ / iPadOS 26+ (sideload via AltStore / SideStore / Sideloadly) | [Latest Release](https://github.com/veil-remote/Veil/releases/latest) |
+| **Android (Veil)** | `Veil-v*-android-arm64-signed.apk` | Android 8.0+ (`arm64-v8a`) | [Latest Release](https://github.com/veil-remote/Veil/releases/latest) |
 
-> **Legacy repos archived:** [`veil-remote/VeilHost`](https://github.com/veil-remote/VeilHost) and [`veil-remote/Veil-Android`](https://github.com/veil-remote/Veil-Android) are archived read-only so all existing `v0.1.0` download URLs stay valid forever. Active development happens here in `veil-remote/Veil`.
+> **Unified repository:** All active development and three-platform releases are consolidated here in [`veil-remote/Veil`](https://github.com/veil-remote/Veil/releases/latest). The legacy standalone repositories have been archived and superseded by this monorepo.
 
 ## Features
 

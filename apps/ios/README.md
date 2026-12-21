@@ -41,5 +41,4 @@ Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` (gitignored) to 
 
 ## Releases
 
-- Upcoming iOS / iPadOS releases are published under `ios-v*` tags at [`veil-remote/Veil/releases`](https://github.com/veil-remote/Veil/releases).
-- Historical `v0.1.0` remains permanently available at [`veil-remote/Veil/releases/tag/v0.1.0`](https://github.com/veil-remote/Veil/releases/tag/v0.1.0).
+- iOS / iPadOS releases are published at [`veil-remote/Veil/releases/latest`](https://github.com/veil-remote/Veil/releases/latest).

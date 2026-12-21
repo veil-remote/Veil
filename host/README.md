@@ -33,9 +33,8 @@ Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` (gitignored) to 
 
 ## Auto-Update Checks
 
-`HostUpdater` queries `https://api.github.com/repos/veil-remote/Veil/releases?per_page=20`, filters strictly for non-draft, non-prerelease `host-v*` tags, and opens the validated GitHub release page (`canInstallInPlace = false`).
+`HostUpdater` queries `https://api.github.com/repos/veil-remote/Veil/releases?per_page=20`, filters for non-draft, non-prerelease `host-v*` or unified `v*` tags (excluding legacy `v0.1.0`), and opens the validated GitHub release page (`canInstallInPlace = false`).
 
 ## Releases
 
-- Upcoming macOS releases are published under `host-v*` tags at [`veil-remote/Veil/releases`](https://github.com/veil-remote/Veil/releases).
-- Historical `v0.1.0` remains permanently available at [`veil-remote/VeilHost/releases/tag/v0.1.0`](https://github.com/veil-remote/VeilHost/releases/tag/v0.1.0).
+- All macOS releases (`v*` unified releases and `host-v*` releases) are published at [`veil-remote/Veil/releases/latest`](https://github.com/veil-remote/Veil/releases/latest).

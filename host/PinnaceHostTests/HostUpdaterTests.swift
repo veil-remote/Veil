@@ -64,7 +64,7 @@ struct HostUpdaterTests {
     }
   }
 
-  @Test("parseLatestRelease filters strictly to host-v* releases, ignores ios-v*/android-v*/legacy, and sanitizes html_url")
+  @Test("parseLatestRelease supports host-v* and unified v* releases, ignores ios-v*/android-v*/legacy v0.1.0, and sanitizes html_url")
   func parseJSONReleaseArray() {
     let mixedJSON = Data("""
       [
@@ -81,8 +81,14 @@ struct HostUpdaterTests {
           "prerelease": false
         },
         {
-          "tag_name": "v7.7.7",
-          "html_url": "https://github.com/veil-remote/Veil/releases/tag/v7.7.7",
+          "tag_name": "v0.1.0",
+          "html_url": "https://github.com/veil-remote/Veil/releases/tag/v0.1.0",
+          "draft": false,
+          "prerelease": false
+        },
+        {
+          "tag_name": "v0.1.1",
+          "html_url": "https://github.com/veil-remote/Veil/releases/tag/v0.1.1",
           "draft": false,
           "prerelease": false
         },
@@ -116,6 +122,27 @@ struct HostUpdaterTests {
     #expect(picked?.tag == "host-v0.2.0")
     #expect(picked?.version == "0.2.0")
     #expect(picked?.pageURL.absoluteString == "https://github.com/veil-remote/Veil/releases/tag/host-v0.2.0")
+
+    let unifiedJSON = Data("""
+      [
+        {
+          "tag_name": "v0.1.0",
+          "html_url": "https://github.com/veil-remote/Veil/releases/tag/v0.1.0",
+          "draft": false,
+          "prerelease": false
+        },
+        {
+          "tag_name": "v0.1.1",
+          "html_url": "https://github.com/veil-remote/Veil/releases/tag/v0.1.1",
+          "draft": false,
+          "prerelease": false
+        }
+      ]
+      """.utf8)
+    let unified = HostUpdater.parseLatestRelease(from: unifiedJSON)
+    #expect(unified?.tag == "v0.1.1")
+    #expect(unified?.version == "0.1.1")
+    #expect(unified?.pageURL.absoluteString == "https://github.com/veil-remote/Veil/releases/tag/v0.1.1")
 
     let nonHostOnlyJSON = Data("""
       [

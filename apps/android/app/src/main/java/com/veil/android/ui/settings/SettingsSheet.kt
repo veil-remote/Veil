@@ -79,6 +79,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.veil.android.BuildConfig
 import com.veil.android.network.CloudflareAuthKind
 import com.veil.android.network.CloudflareOAuth
 import com.veil.android.network.CloudflareRemoteService
@@ -1526,7 +1527,7 @@ private fun DiagnosticsSettingsPage(
             SettingsDivider()
             InfoRow("已配对 Mac", "$pairedCount 台")
             SettingsDivider()
-            InfoRow("Android 客户端", "v0.1.0 · API ${Build.VERSION.SDK_INT} ($abi)")
+            InfoRow("Android 客户端", "v${BuildConfig.VERSION_NAME} · API ${Build.VERSION.SDK_INT} ($abi)")
         }
 
         SettingsSection(

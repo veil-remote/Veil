@@ -7,7 +7,7 @@ import PinnaceHostKit
 
 private nonisolated let log = Logger.host("Updater")
 
-/// Checks `veil-remote/Veil` GitHub Releases for the latest `host-v*` macOS host release.
+/// Checks `veil-remote/Veil` GitHub Releases for the latest `host-v*` or unified `v*` (excluding legacy `v0.1.0`) macOS host release.
 /// In-place download and bundle replacement are permanently disabled so updates never overwrite this build.
 @Observable
 final class HostUpdater {
@@ -120,10 +120,15 @@ final class HostUpdater {
         continue
       }
       let tag = payload.tagName.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard tag.count > hostTagPrefix.count,
-            tag.prefix(hostTagPrefix.count).lowercased() == hostTagPrefix
-      else { continue }
-      let version = String(tag.dropFirst(hostTagPrefix.count))
+      let lowered = tag.lowercased()
+      let version: String
+      if tag.count > hostTagPrefix.count, lowered.hasPrefix(hostTagPrefix) {
+        version = String(tag.dropFirst(hostTagPrefix.count))
+      } else if tag.count > 1, lowered.hasPrefix("v"), lowered != "v0.1.0" {
+        version = String(tag.dropFirst(1))
+      } else {
+        continue
+      }
       guard let parsed = parseVersion(version), !parsed.hasPrerelease else { continue }
       let pageURL = validatedReleasePageURL(payload.htmlURL)
         ?? releasesPageURL.appending(path: "tag").appending(path: tag)
