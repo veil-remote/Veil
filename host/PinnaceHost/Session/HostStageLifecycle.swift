@@ -22,6 +22,10 @@ final class HostStageLifecycle<Stage> {
 
   var isTearingDown: Bool { stageTeardownTask != nil }
 
+  // Avoid Swift 6.3.3 EarlyPerfInliner crash on synthesized generic @MainActor deinit in Release -O builds.
+  @inline(never)
+  deinit {}
+
   func clearStage() {
     stage = nil
   }
