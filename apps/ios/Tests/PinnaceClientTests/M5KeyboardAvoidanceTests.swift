@@ -1261,4 +1261,172 @@ final class M5KeyboardAvoidanceTests: XCTestCase {
     XCTAssertFalse(vc.isLocalViewportZoomed)
     XCTAssertEqual(reportedZoomEvents.last?.1, false)
   }
+
+  // MARK: - 9. Terminal -> Browser Bottom Bar Visibility & Keyboard/Overlay Sync Regressions
+
+  @MainActor
+  func testSetSoftKeyboardVisibleWhileBlockedRejectsRaiseAndEmitsFalse() throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    let vc = SessionCanvasViewController()
+    window.rootViewController = vc
+    window.bounds = CGRect(x: 0, y: 0, width: 402, height: 874)
+    window.isHidden = false
+    defer { window.isHidden = true }
+    vc.view.frame = window.bounds
+    vc.view.layoutIfNeeded()
+
+    var keyboardStates: [Bool] = []
+    vc.onKeyboardStateChanged = { keyboardStates.append($0) }
+
+    // 1. Blocked by drawer
+    vc.isDrawerPresented = true
+    vc.setSoftKeyboardVisible(true)
+    XCTAssertFalse(vc.isAwaitingSoftKeyboard)
+    XCTAssertFalse(vc.isInputFirstResponder)
+    XCTAssertEqual(keyboardStates.last, false)
+    vc.isDrawerPresented = false
+
+    // 2. Blocked by overlay (e.g. native context menu / modal sheet)
+    keyboardStates.removeAll()
+    vc.isOverlayPresented = true
+    vc.setSoftKeyboardVisible(true)
+    XCTAssertFalse(vc.isAwaitingSoftKeyboard)
+    XCTAssertFalse(vc.isInputFirstResponder)
+    XCTAssertEqual(keyboardStates.last, false)
+    vc.isOverlayPresented = false
+
+    // 3. Blocked by screen lock
+    keyboardStates.removeAll()
+    vc.isScreenLocked = true
+    vc.setSoftKeyboardVisible(true)
+    XCTAssertFalse(vc.isAwaitingSoftKeyboard)
+    XCTAssertFalse(vc.isInputFirstResponder)
+    XCTAssertEqual(keyboardStates.last, false)
+  }
+
+  @MainActor
+  func testBlockingStatesDismissPendingOrActiveKeyboardAndEmitStateSync() throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    let vc = SessionCanvasViewController()
+    window.rootViewController = vc
+    window.bounds = CGRect(x: 0, y: 0, width: 402, height: 874)
+    window.isHidden = false
+    defer { window.isHidden = true }
+    window.makeKeyAndVisible()
+    vc.view.frame = window.bounds
+    vc.view.layoutIfNeeded()
+    vc.viewDidAppear(false)
+
+    var keyboardStates: [Bool] = []
+    var systemStates: [Bool] = []
+    vc.onKeyboardStateChanged = { keyboardStates.append($0) }
+    vc.onSystemKeyboardVisibilityChanged = { systemStates.append($0) }
+
+    // Raise keyboard, simulate system frame visible, then present drawer -> must resign, clear lift, and emit false
+    vc.setSoftKeyboardVisible(true)
+    XCTAssertTrue(vc.isAwaitingSoftKeyboard)
+    vc.handleKeyboardFrameChangeForTesting(
+      endFrameInView: CGRect(x: 0, y: 528, width: 402, height: 346),
+      isHiding: false,
+      duration: 0,
+      now: 1.0
+    )
+    XCTAssertTrue(vc.isSystemKeyboardVisible)
+
+    keyboardStates.removeAll()
+    systemStates.removeAll()
+    vc.isDrawerPresented = true
+    XCTAssertFalse(vc.isAwaitingSoftKeyboard)
+    XCTAssertFalse(vc.isInputFirstResponder)
+    XCTAssertFalse(vc.isSystemKeyboardVisible)
+    XCTAssertFalse(keyboardStates.isEmpty)
+    XCTAssertTrue(keyboardStates.allSatisfy { $0 == false })
+    XCTAssertEqual(systemStates, [false])
+    vc.isDrawerPresented = false
+
+    // Pending keyboard intent (before first responder even succeeds) cleared when overlay appears
+    vc.setSoftKeyboardVisible(true)
+    keyboardStates.removeAll()
+    vc.isOverlayPresented = true
+    XCTAssertFalse(vc.isAwaitingSoftKeyboard)
+    XCTAssertFalse(vc.isInputFirstResponder)
+    XCTAssertFalse(keyboardStates.isEmpty)
+    XCTAssertTrue(keyboardStates.allSatisfy { $0 == false })
+    vc.isOverlayPresented = false
+
+    // Active keyboard + system visible cleared when screen locks
+    vc.setSoftKeyboardVisible(true)
+    vc.handleKeyboardFrameChangeForTesting(
+      endFrameInView: CGRect(x: 0, y: 528, width: 402, height: 346),
+      isHiding: false,
+      duration: 0,
+      now: 2.0
+    )
+    keyboardStates.removeAll()
+    systemStates.removeAll()
+    vc.isScreenLocked = true
+    XCTAssertFalse(vc.isAwaitingSoftKeyboard)
+    XCTAssertFalse(vc.isInputFirstResponder)
+    XCTAssertFalse(vc.isSystemKeyboardVisible)
+    XCTAssertFalse(keyboardStates.isEmpty)
+    XCTAssertTrue(keyboardStates.allSatisfy { $0 == false })
+    XCTAssertEqual(systemStates, [false])
+  }
+
+  @MainActor
+  func testKeyboardHideNotificationSyncsWhileScreenLockedOrNotFirstResponder() throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    let vc = SessionCanvasViewController()
+    window.rootViewController = vc
+    window.bounds = CGRect(x: 0, y: 0, width: 402, height: 874)
+    window.isHidden = false
+    defer { window.isHidden = true }
+    vc.view.frame = window.bounds
+    vc.view.layoutIfNeeded()
+
+    var keyboardStates: [Bool] = []
+    var systemStates: [Bool] = []
+    vc.onKeyboardStateChanged = { keyboardStates.append($0) }
+    vc.onSystemKeyboardVisibilityChanged = { systemStates.append($0) }
+
+    // Simulate system keyboard visible while NOT first responder, then keyboardDidHide arrives (even with locked=true)
+    vc.handleKeyboardFrameChangeForTesting(
+      endFrameInView: CGRect(x: 0, y: 528, width: 402, height: 346),
+      isHiding: false,
+      duration: 0,
+      now: 1.0
+    )
+    XCTAssertTrue(vc.isSystemKeyboardVisible)
+    keyboardStates.removeAll()
+    systemStates.removeAll()
+
+    NotificationCenter.default.post(
+      name: UIResponder.keyboardDidHideNotification,
+      object: nil,
+      userInfo: [
+        UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: 874, width: 402, height: 346)),
+        UIResponder.keyboardAnimationDurationUserInfoKey: NSNumber(value: 0.0),
+      ]
+    )
+
+    XCTAssertFalse(vc.isSystemKeyboardVisible)
+    XCTAssertEqual(systemStates, [false])
+    XCTAssertEqual(keyboardStates, [false])
+
+    // Bottom bar layout must consider itself visible once both keyboard flags clear
+    XCTAssertTrue(
+      SessionBottomBarLayout.isSessionBottomBarVisible(
+        isStreaming: true,
+        isPresentationSettled: true,
+        isScreenLocked: false,
+        hasModalSheet: false,
+        isLibraryDrawerPresented: false,
+        isKeyboardVisible: vc.isSystemKeyboardVisible || vc.isInputFirstResponder || vc.isAwaitingSoftKeyboard
+      )
+    )
+  }
 }
+

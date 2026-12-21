@@ -1417,5 +1417,46 @@ final class M5DrawerDetentsTests: XCTestCase {
       )
     }
   }
+
+  @MainActor
+  func testProgrammaticDrawerDismissRestoresTrailingHUDAlpha() throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let win = UIWindow(windowScene: scene)
+    defer {
+      win.rootViewController = nil
+      win.isHidden = true
+    }
+
+    let landscapeSize = CGSize(width: 874, height: 402)
+    win.frame = CGRect(origin: .zero, size: landscapeSize)
+
+    let controller = DrawerPresentationController()
+    win.rootViewController = controller
+    win.isHidden = false
+    controller.view.frame = win.bounds
+    win.layoutIfNeeded()
+
+    var hudAlphaEvents: [(CGFloat, Bool)] = []
+    controller.onTrailingInteractiveHUDAlphaChanged = { alpha, animated in
+      hudAlphaEvents.append((alpha, animated))
+    }
+
+    controller.syncPresentation(
+      isPresented: true,
+      requestedStage: .large,
+      presentationMode: .sessionDrawer
+    )
+    XCTAssertTrue(controller.debugIsAppliedPresented)
+
+    hudAlphaEvents.removeAll()
+    controller.syncPresentation(
+      isPresented: false,
+      requestedStage: .collapsed,
+      presentationMode: .sessionDrawer
+    )
+    XCTAssertFalse(controller.debugIsAppliedPresented)
+    XCTAssertEqual(hudAlphaEvents.last?.0, 1.0)
+    XCTAssertEqual(hudAlphaEvents.last?.1, true)
+  }
 }
 

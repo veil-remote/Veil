@@ -6571,6 +6571,7 @@ public final class DrawerPresentationController: UIViewController, UIGestureReco
         animateToRestingState(isOpen: true, stage: effectiveStage, initialVelocity: .zero)
       }
     } else if wasPresented {
+      onTrailingInteractiveHUDAlphaChanged?(1.0, true)
       passthroughRoot.interceptsTouches = false
       if previousMode == .fullScreenEntry || presentationMode == .fullScreenEntry {
         animateDismissFromFullScreenEntry()

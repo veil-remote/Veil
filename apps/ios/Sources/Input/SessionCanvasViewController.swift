@@ -481,6 +481,7 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
         drawerTransitionGraceUntil = CACurrentMediaTime() + 0.45
         if isDrawerPresented {
           indirectPointerController.reset()
+          dismissSoftKeyboardDueToBlockingState()
         }
         indirectPointerController.invalidatePointerInteraction()
       }
@@ -496,9 +497,7 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
         if isOverlayPresented {
           indirectPointerController.reset()
           releaseActiveHardwareKeysymsIfNeeded()
-          if wantsSoftKeyboard || isSoftKeyboardActive || inputViewProxy.isFirstResponder {
-            setSoftKeyboardVisible(false)
-          }
+          dismissSoftKeyboardDueToBlockingState()
           if isFirstResponder {
             _ = resignFirstResponder()
           }
@@ -521,9 +520,43 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
       if oldValue != isScreenLocked {
         if isScreenLocked {
           indirectPointerController.reset()
+          dismissSoftKeyboardDueToBlockingState()
         }
         indirectPointerController.invalidatePointerInteraction()
       }
+    }
+  }
+
+  private func dismissSoftKeyboardDueToBlockingState() {
+    let hadPendingOrActive = wantsSoftKeyboard || isSoftKeyboardActive || inputViewProxy.isFirstResponder
+    guard hadPendingOrActive || keyboardAvoidance.isKeyboardVisible else { return }
+    wantsSoftKeyboard = false
+    softKeyboardRaiseAttempts = 0
+    isSoftKeyboardActive = false
+    var resignedInPlace = false
+    if inputViewProxy.isFirstResponder {
+      resignedInPlace = inputViewProxy.resignFirstResponder()
+    }
+    if hadPendingOrActive && !resignedInPlace {
+      onKeyboardStateChanged?(false)
+    }
+    if keyboardAvoidance.isKeyboardVisible && !inputViewProxy.isFirstResponder {
+      _ = keyboardAvoidance.updateKeyboardFrame(
+        isVisible: false,
+        keyboardTopY: view.bounds.maxY,
+        keyboardOverlapHeight: 0,
+        textInputState: latestTextInputState,
+        videoContainerFrame: videoContainerView.frame,
+        hostDisplaySize: resolvedHostDisplaySizeForAvoidance(),
+        videoDimensions: videoView.videoDimensions,
+        scaleMode: videoScaleMode,
+        zoomScale: viewportZoomScale,
+        zoomTranslation: viewportZoomTranslation,
+        now: CACurrentMediaTime()
+      )
+      reportKeyboardOverlapHeightIfNeeded(0)
+      applyVideoTransform(duration: 0.24)
+      onSystemKeyboardVisibilityChanged?(false)
     }
   }
   public var suppressLaunchVisualMask: Bool = false
@@ -611,6 +644,10 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
   }
 
   /// The keyboard the client last asked for, whether or not UIKit could raise it yet.
+  public var isAwaitingSoftKeyboard: Bool {
+    wantsSoftKeyboard
+  }
+
   var isAwaitingSoftKeyboardForTesting: Bool {
     wantsSoftKeyboard
   }
@@ -1655,6 +1692,7 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
       if inputViewProxy.isFirstResponder {
         _ = inputViewProxy.resignFirstResponder()
       }
+      onKeyboardStateChanged?(false)
       return
     }
     keyboardTransitionGraceUntil = CACurrentMediaTime() + 0.45
@@ -1996,9 +2034,9 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
 
   @objc private func handleKeyboardNotification(_ notification: Notification) {
     guard isViewLoaded else { return }
-    if isScreenLocked { return }
     let isHiding = (notification.name == UIResponder.keyboardWillHideNotification
       || notification.name == UIResponder.keyboardDidHideNotification)
+    if isScreenLocked && !isHiding { return }
     // App Library search bar or modal editor sheet owns first-responder status while open; never let its
     // system keyboard trigger remote canvas avoidance transforms or dismiss sync.
     if (isDrawerPresented || isOverlayPresented) && !inputViewProxy.isFirstResponder && !isSoftKeyboardActive && !isHiding {
@@ -2172,8 +2210,13 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
 
     if wasSystemVisible != keyboardAvoidance.isKeyboardVisible {
       onSystemKeyboardVisibilityChanged?(keyboardAvoidance.isKeyboardVisible)
-      if !keyboardAvoidance.isKeyboardVisible && !inputViewProxy.isFirstResponder {
-        isSoftKeyboardActive = false
+    }
+    if !keyboardAvoidance.isKeyboardVisible && !inputViewProxy.isFirstResponder && (isHiding || !wantsSoftKeyboard) {
+      let hadKeyboardState = wantsSoftKeyboard || isSoftKeyboardActive || (wasSystemVisible != keyboardAvoidance.isKeyboardVisible)
+      wantsSoftKeyboard = false
+      softKeyboardRaiseAttempts = 0
+      isSoftKeyboardActive = false
+      if hadKeyboardState {
         onKeyboardStateChanged?(false)
       }
     }
@@ -5404,9 +5447,21 @@ public struct SessionCanvasRepresentable: UIViewControllerRepresentable {
     if uiViewController.isPointerOverHUD != isPointerOverHUD {
       uiViewController.isPointerOverHUD = isPointerOverHUD
     }
-    let currentFirstResponder = uiViewController.view.findFirstResponder() != nil
-    if isKeyboardVisible != currentFirstResponder {
-      uiViewController.setSoftKeyboardVisible(isKeyboardVisible)
+    let currentFirstResponder = uiViewController.isInputFirstResponder
+    if isKeyboardVisible {
+      if uiViewController.isRemoteKeyboardInputBlocked {
+        uiViewController.setSoftKeyboardVisible(false)
+        let coordinator = context.coordinator
+        DispatchQueue.main.async {
+          if coordinator.parent.isKeyboardVisible {
+            coordinator.parent.isKeyboardVisible = false
+          }
+        }
+      } else if !currentFirstResponder && !uiViewController.isAwaitingSoftKeyboard {
+        uiViewController.setSoftKeyboardVisible(true)
+      }
+    } else if currentFirstResponder || uiViewController.isAwaitingSoftKeyboard {
+      uiViewController.setSoftKeyboardVisible(false)
     }
   }
 
@@ -5415,15 +5470,5 @@ public struct SessionCanvasRepresentable: UIViewControllerRepresentable {
     init(parent: SessionCanvasRepresentable) {
       self.parent = parent
     }
-  }
-}
-
-private extension UIView {
-  func findFirstResponder() -> UIView? {
-    if isFirstResponder { return self }
-    for sub in subviews {
-      if let found = sub.findFirstResponder() { return found }
-    }
-    return nil
   }
 }

@@ -1238,6 +1238,7 @@ public struct SessionContainerView: View {
     let isOverlayPresented = activePopover != .none
       || showLibrarySheet
       || hasAnyModalSheet
+      || isNativeMenuPresented
     let request = SessionKeyboardAutoShowRequest(
       isEnabled: settings.autoShowKeyboardOnTextInput,
       eventKind: session.lastTextInputEventKind,
@@ -2801,13 +2802,14 @@ public struct SessionContainerView: View {
     }
     .onChange(of: showLibrarySheet) { wasPresented, isPresented in
       autoKeyboardController.noteOverlayOrLockChanged(
-        isBlocked: isPresented || activePopover != .none || session.lockedUser != nil || hasAnyModalSheet,
+        isBlocked: isPresented || activePopover != .none || session.lockedUser != nil || hasAnyModalSheet || isNativeMenuPresented,
         isKeyboardVisible: effectiveKeyboardVisible
       )
       if !isPresented {
         if wasPresented {
           autoOpenDrawerGate.recordManualDismiss()
         }
+        hudWindowController.setDockFadeAlpha(1.0, animated: true)
         if isLandscapeSearchActive {
           isLandscapeSearchActive = false
         }
@@ -2815,6 +2817,13 @@ public struct SessionContainerView: View {
           drawerSearchText = ""
         }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        let vc = canvasControllerBox.controller
+        if isKeyboardVisible, !(vc?.isInputFirstResponder ?? false), !(vc?.isAwaitingSoftKeyboard ?? false) {
+          isKeyboardVisible = false
+        }
+        if isSystemKeyboardVisible, !(vc?.isSystemKeyboardVisible ?? false) {
+          isSystemKeyboardVisible = false
+        }
         currentDetentStage = .collapsed
         lifecycleBox.invalidatePictureInPicturePlaybackState()
         if launcherPresentationMode == .fullScreenEntry {
@@ -2830,6 +2839,10 @@ public struct SessionContainerView: View {
         if isNativeMenuPresented {
           isNativeMenuPresented = false
         }
+        if isKeyboardVisible {
+          isKeyboardVisible = false
+        }
+        canvasControllerBox.controller?.setSoftKeyboardVisible(false)
         hudWindowController.dismissPresentedContextMenus()
         let stage = DockSheetDetentStage.from(detent: librarySheetDetent, isPresented: true)
         currentDetentStage = stage

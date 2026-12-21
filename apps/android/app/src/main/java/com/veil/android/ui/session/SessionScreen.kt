@@ -567,6 +567,12 @@ fun SessionScreen(
                     controlCenterSwipeDismissing = false
                     controlCenterDismissProgress.floatValue = 0f
                     activePopover = ActivePopover.NONE
+                    if (keyboardVisible) {
+                        blurHideJobHolder[0]?.cancel()
+                        keyboardVisible = false
+                        latchedModifiers = emptySet()
+                        onLeaveTextInput()
+                    }
                 }
             }
 
@@ -767,6 +773,49 @@ fun SessionScreen(
                 prevImeBottomPx = imeBottomPx
             }
 
+            // Never let keyboardVisible stay stuck true when IME fails to open, hiding the bottom bar without an IME.
+            LaunchedEffect(keyboardVisible, imeBottomPx, hardwareKeyboardAttached, editingSlot) {
+                if (SessionDockKeyboardPolicy.shouldAwaitImeAttachment(
+                        keyboardVisible = keyboardVisible,
+                        imeBottomPx = imeBottomPx,
+                        hardwareKeyboardAttached = hardwareKeyboardAttached,
+                        editingShortcutSlot = editingSlot != null,
+                    )
+                ) {
+                    delay(SessionDockKeyboardPolicy.IME_ATTACH_RECOVERY_TIMEOUT_MS)
+                    if (SessionDockKeyboardPolicy.shouldAwaitImeAttachment(
+                            keyboardVisible = keyboardVisible,
+                            imeBottomPx = imeBottomPx,
+                            hardwareKeyboardAttached = hardwareKeyboardAttached,
+                            editingShortcutSlot = editingSlot != null,
+                        )
+                    ) {
+                        Log.d("VeilAutoKb", "IME failed to attach within timeout -> resetting keyboardVisible=false")
+                        blurHideJobHolder[0]?.cancel()
+                        keyboardVisible = false
+                        latchedModifiers = emptySet()
+                    }
+                }
+            }
+
+            LaunchedEffect(isActiveSession, drawerOpen, portraitGrabberDragging, showReconnectingCard, editingSlot) {
+                if (SessionDockKeyboardPolicy.shouldDismissKeyboardForOverlay(
+                        isActiveSession = isActiveSession,
+                        drawerOpen = drawerOpen,
+                        portraitGrabberDragging = portraitGrabberDragging,
+                        showReconnectingCard = showReconnectingCard,
+                        editingShortcutSlot = editingSlot != null,
+                    ) && keyboardVisible
+                ) {
+                    blurHideJobHolder[0]?.cancel()
+                    keyboardVisible = false
+                    latchedModifiers = emptySet()
+                    if (isActiveSession && editingSlot == null) {
+                        onLeaveTextInput()
+                    }
+                }
+            }
+
             LaunchedEffect(settings.autoShowKeyboardOnTextInput) {
                 autoKbMachine.noteAutoShowSettingChanged(settings.autoShowKeyboardOnTextInput)
                 if (!settings.autoShowKeyboardOnTextInput) {
@@ -777,6 +826,8 @@ fun SessionScreen(
             LaunchedEffect(isActiveSession, sessionState.connectionEpoch) {
                 if (!isActiveSession) {
                     blurHideJobHolder[0]?.cancel()
+                    keyboardVisible = false
+                    latchedModifiers = emptySet()
                     autoKbMachine.reset()
                 }
             }
@@ -1236,11 +1287,17 @@ fun SessionScreen(
                         iconForPath = iconForPath,
                         onRenderedThumbnailChanged = onRenderedThumbnailChanged,
                         onSelectWindow = { win ->
+                            blurHideJobHolder[0]?.cancel()
+                            keyboardVisible = false
+                            latchedModifiers = emptySet()
                             setLandscapeDrawerSynced(false)
                             onSelectWindow(win)
                         },
                         onCloseWindow = onCloseWindow,
                         onOpenApp = { path ->
+                            blurHideJobHolder[0]?.cancel()
+                            keyboardVisible = false
+                            latchedModifiers = emptySet()
                             setLandscapeDrawerSynced(false)
                             onOpenApp(path)
                         },
@@ -1341,11 +1398,17 @@ fun SessionScreen(
                     iconForPath = iconForPath,
                     onRenderedThumbnailChanged = onRenderedThumbnailChanged,
                     onSelectWindow = { win ->
+                        blurHideJobHolder[0]?.cancel()
+                        keyboardVisible = false
+                        latchedModifiers = emptySet()
                         animatePortraitTo(PortraitDrawerDetent.CLOSED)
                         onSelectWindow(win)
                     },
                     onCloseWindow = onCloseWindow,
                     onOpenApp = { path ->
+                        blurHideJobHolder[0]?.cancel()
+                        keyboardVisible = false
+                        latchedModifiers = emptySet()
                         animatePortraitTo(PortraitDrawerDetent.CLOSED)
                         onOpenApp(path)
                     },
@@ -1713,7 +1776,11 @@ fun SessionScreen(
                     modifier = Modifier.align(Alignment.CenterEnd),
                 )
             } else {
-                val showPortraitBar = (!drawerOpen || portraitGrabberDragging) && !keyboardVisible
+                val showPortraitBar = SessionDockKeyboardPolicy.shouldShowPortraitBottomBar(
+                    drawerOpen = drawerOpen,
+                    portraitGrabberDragging = portraitGrabberDragging,
+                    keyboardVisible = keyboardVisible,
+                )
                 AnimatedVisibility(
                     visible = showPortraitBar,
                     enter = fadeIn(VeilMotion.controlSpring),

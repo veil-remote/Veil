@@ -278,3 +278,32 @@ private fun AccessoryChip(
         )
     }
 }
+
+/**
+ * Pure policy keeping Android's portrait bottom drawer bar & software keyboard visibility synchronized
+ * across Terminal -> Browser transitions, App Library open/close, and IME show failures.
+ */
+object SessionDockKeyboardPolicy {
+    const val IME_ATTACH_RECOVERY_TIMEOUT_MS: Long = 750L
+
+    fun shouldShowPortraitBottomBar(
+        drawerOpen: Boolean,
+        portraitGrabberDragging: Boolean,
+        keyboardVisible: Boolean,
+    ): Boolean = (!drawerOpen || portraitGrabberDragging) && !keyboardVisible
+
+    fun shouldDismissKeyboardForOverlay(
+        isActiveSession: Boolean,
+        drawerOpen: Boolean,
+        portraitGrabberDragging: Boolean,
+        showReconnectingCard: Boolean,
+        editingShortcutSlot: Boolean,
+    ): Boolean = !isActiveSession || drawerOpen || portraitGrabberDragging || showReconnectingCard || editingShortcutSlot
+
+    fun shouldAwaitImeAttachment(
+        keyboardVisible: Boolean,
+        imeBottomPx: Int,
+        hardwareKeyboardAttached: Boolean,
+        editingShortcutSlot: Boolean,
+    ): Boolean = keyboardVisible && imeBottomPx <= 0 && !hardwareKeyboardAttached && !editingShortcutSlot
+}
