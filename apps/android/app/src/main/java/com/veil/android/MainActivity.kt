@@ -131,11 +131,13 @@ private fun VeilAppRoot(
     val inSession by controller.inSession.collectAsState()
     val maskVisible by controller.maskVisible.collectAsState()
     val hasRenderedFirstFrame by controller.hasRenderedFirstFrame.collectAsState()
+    val hasRenderedFrameInConnection by controller.hasRenderedFrameInConnection.collectAsState()
     val videoDims by controller.videoDimensions.collectAsState()
     val activeConnectingHost by controller.activeConnectingHost.collectAsState()
     val pairingAddress by controller.pairingTargetAddress.collectAsState()
     val lastSessionHostKey by controller.lastSessionHostKey.collectAsState()
     val disconnectFrozenFrame by controller.disconnectFrozenFrame.collectAsState()
+    val reconnectBridgeFrame by controller.reconnectBridgeFrame.collectAsState()
     val openCloudflareSeq by controller.openCloudflareSettingsSeq.collectAsState()
 
     var isGridView by rememberSaveable { mutableStateOf(true) }
@@ -315,12 +317,15 @@ private fun VeilAppRoot(
                     }
                 }
             }
+            val sessionRouteCaption = currentHost?.let(routeCaptionForHost) ?: sessionState.routeSource?.displayName.orEmpty()
             SessionScreen(
                 hostName = currentHost?.displayName ?: sessionState.hostInfo?.computerName ?: "Mac",
                 sessionHostKey = effectiveSessionHostKey,
+                routeCaption = sessionRouteCaption,
                 hasHostMacAddress = !currentHost?.macAddress.isNullOrBlank(),
                 effectiveInputMode = controller.effectiveInputMode(effectiveSessionHostKey),
                 disconnectFrozenFrame = disconnectFrozenFrame,
+                reconnectBridgeFrame = reconnectBridgeFrame,
                 initialHostPreview = initialHostPreview,
                 sessionState = sessionState,
                 settings = settings,
@@ -337,6 +342,7 @@ private fun VeilAppRoot(
                 videoHeight = videoDims.second,
                 maskVisible = maskVisible,
                 hasRenderedFirstFrame = hasRenderedFirstFrame,
+                hasRenderedFrameInConnection = hasRenderedFrameInConnection,
                 isActiveSession = inSession,
                 initialFullScreenLibrary = controller.initialFullScreenLibrary,
                 trackpadEngine = controller.trackpadEngine,

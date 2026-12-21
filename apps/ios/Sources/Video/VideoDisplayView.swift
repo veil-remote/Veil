@@ -406,6 +406,33 @@ private final class VideoDisplayPipeline: @unchecked Sendable {
     return targetEpoch
   }
 
+  /// Prepares the parser, epoch gate, and renderer for a clean post-reconnect IDR resume without flashing black.
+  @discardableResult
+  func prepareForReconnect() -> UInt64 {
+    let targetEpoch = lock.withLock { () -> UInt64 in
+      cancelKeyframeRetriesLocked()
+      recoveryEpoch &+= 1
+      pendingFlushEpoch &+= 1
+      receivedSampleInCurrentRecoveryEpoch = false
+      waitingForKeyframeLogPending = true
+      _videoDimensions = .zero
+      lastKeyframeRequestAt = .now - .seconds(10)
+      return pendingFlushEpoch
+    }
+    decodeQueue.async { [self] in
+      parser.reset(waitForKeyframe: true)
+      let currentRenderer = lock.withLock { renderer }
+      if let currentRenderer {
+        videoLog.notice(
+          "[video-lifecycle] prepareForReconnect epoch=\(targetEpoch) suspended=\(self.isSuspended) status=\(currentRenderer.status.rawValue) requiresFlush=\(currentRenderer.requiresFlushToResumeDecoding)"
+        )
+        currentRenderer.flush(removingDisplayedImage: false, completionHandler: nil)
+      }
+      decodeAppliedEpoch = targetEpoch
+    }
+    return targetEpoch
+  }
+
   func enqueue(packet: VideoPacket, codec: VideoCodec) {
     guard !isSuspended else {
       lock.withLock { _sessionSuspendedPackets += 1 }
@@ -1378,6 +1405,56 @@ public final class VideoDisplayView: UIView {
     endRotationTailFrameHold(animated: false)
     clearRetiredDisplayLayer()
     return pipeline.flushForWindowSwitch()
+  }
+
+  /// Prepares the parser, layer, and swapchain epoch before/during network reconnect without flashing black.
+  @discardableResult
+  public func prepareForReconnect() -> UInt64 {
+    endRotationTailFrameHold(animated: false)
+    clearRetiredDisplayLayer()
+    hasRenderedFrameInCurrentSwapchain = false
+    repairDisplayLayerStateOnMainActor()
+    let renderer = displayLayer.sampleBufferRenderer
+    if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+      renderer.flush(removingDisplayedImage: false, completionHandler: nil)
+    }
+    let timebaseRate = CMTimebaseGetRate(renderer.timebase)
+    let stillUnhealthy = (renderer.status == .failed || renderer.requiresFlushToResumeDecoding || timebaseRate == 0)
+    if stillUnhealthy {
+      recreateSwapchain(
+        targetDisplaySize: activeSwapchainDisplaySize ?? expectedHostDisplaySize,
+        force: true,
+        preserveDisplayedFrame: true
+      )
+    }
+    return pipeline.prepareForReconnect()
+  }
+
+  /// Repairs an unhealthy display layer / decoder pipeline after reconnect if first-frame delivery stalls.
+  public func recoverVideoPipelineAfterReconnect() {
+    repairDisplayLayerStateOnMainActor()
+    let renderer = displayLayer.sampleBufferRenderer
+    if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+      renderer.flush(removingDisplayedImage: false, completionHandler: nil)
+    }
+    let timebaseRate = CMTimebaseGetRate(renderer.timebase)
+    let stillUnhealthy = (renderer.status == .failed
+      || renderer.requiresFlushToResumeDecoding
+      || displayLayer.controlTimebase != nil
+      || timebaseRate == 0)
+    videoLog.notice(
+      "[video-lifecycle] recoverVideoPipelineAfterReconnect gen=\(self.swapchainGeneration) status=\(renderer.status.rawValue) requiresFlush=\(renderer.requiresFlushToResumeDecoding) timebaseRate=\(timebaseRate) rebuild=\(stillUnhealthy)"
+    )
+    if stillUnhealthy {
+      recreateSwapchain(
+        targetDisplaySize: activeSwapchainDisplaySize ?? expectedHostDisplaySize,
+        force: true,
+        preserveDisplayedFrame: true
+      )
+      pipeline.recoverForForegroundOrPiP(requestKeyframe: true, flushRenderer: false)
+    } else {
+      pipeline.recoverForForegroundOrPiP(requestKeyframe: true, flushRenderer: true)
+    }
   }
 
   /// Captures the currently displayed decoded frame (falling back to layer snapshot).

@@ -5342,6 +5342,14 @@ public struct SessionCanvasRepresentable: UIViewControllerRepresentable {
     session.onFlushForWindowSwitch = { [weak videoView] in
       videoView?.flushForWindowSwitch() ?? 0
     }
+    session.onPrepareReconnect = { [weak session, weak videoView] in
+      let snapshot = videoView?.captureCurrentFrameImage()
+      session?.setReconnectBridgeImageIfNeeded(snapshot)
+      return videoView?.prepareForReconnect() ?? 0
+    }
+    session.onRecoverVideoPipeline = { [weak videoView] in
+      videoView?.recoverVideoPipelineAfterReconnect()
+    }
     session.onRecreateVideoSwapchain = { [weak vc] targetSize in
       vc?.prepareForCommittedDisplayMode(targetSize)
     }
@@ -5364,6 +5372,8 @@ public struct SessionCanvasRepresentable: UIViewControllerRepresentable {
     coordinator.parent.session.onVideoPacket = nil
     coordinator.parent.session.onPrepareWindowSwitch = nil
     coordinator.parent.session.onFlushForWindowSwitch = nil
+    coordinator.parent.session.onPrepareReconnect = nil
+    coordinator.parent.session.onRecoverVideoPipeline = nil
     coordinator.parent.session.onRecreateVideoSwapchain = nil
     coordinator.parent.session.onDesktopModeDisplayChanged = nil
     coordinator.parent.session.onDisplayReconfigurationSkippedOrCancelled = nil

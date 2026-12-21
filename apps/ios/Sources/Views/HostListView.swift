@@ -1356,77 +1356,20 @@ public struct HostListView: View {
 
   @ViewBuilder
   private func thumbnailContent(for host: TrustedHost, darkTheme: Bool) -> some View {
-    if let preview = previewImages[host.hostKey] {
-      Image(uiImage: preview)
-        .resizable()
-        .scaledToFill()
-    } else {
-      let isLocked: Bool = if case .trusted(let info) = onlineStatus[host.hostKey], info.locked != nil {
-        true
-      } else {
-        false
+    let badge: VeilConnectionPreviewThumbnail.FallbackBadge = {
+      if case .trusted(let info) = onlineStatus[host.hostKey], info.locked != nil {
+        return .locked
       }
-      let online = isHostOnline(host)
-      let offline = isHostOffline(host)
-
-      ZStack {
-        LinearGradient(
-          colors: [
-            Color(red: 38 / 255, green: 42 / 255, blue: 52 / 255),
-            Color(red: 22 / 255, green: 24 / 255, blue: 32 / 255),
-          ],
-          startPoint: .topLeading,
-          endPoint: .bottomTrailing
-        )
-
-        LinearGradient(
-          colors: [
-            Color.white.opacity(0.06),
-            Color.clear,
-          ],
-          startPoint: .topLeading,
-          endPoint: .bottomTrailing
-        )
-
-        VStack(spacing: 5) {
-          Image(systemName: "desktopcomputer")
-            .font(.system(size: darkTheme ? 24 : 20, weight: .medium))
-            .foregroundStyle(Color.white.opacity(0.62))
-
-          if isLocked {
-            HStack(spacing: 3) {
-              Image(systemName: "lock.fill")
-                .font(.system(size: 8.5, weight: .semibold))
-              Text("已锁屏")
-                .font(.system(size: 10.5, weight: .medium))
-                .lineLimit(1)
-            }
-            .foregroundStyle(Color.white.opacity(0.68))
-          } else if online {
-            HStack(spacing: 4) {
-              Circle()
-                .fill(VeilSurface.onlineGreen)
-                .frame(width: 5, height: 5)
-              Text("在线")
-                .font(.system(size: 10.5, weight: .medium))
-                .lineLimit(1)
-            }
-            .foregroundStyle(Color.white.opacity(0.68))
-          } else {
-            HStack(spacing: 4) {
-              Circle()
-                .fill(Color.white.opacity(0.32))
-                .frame(width: 5, height: 5)
-              Text(offline ? "离线" : "未确认")
-                .font(.system(size: 10.5, weight: .medium))
-                .lineLimit(1)
-            }
-            .foregroundStyle(Color.white.opacity(0.48))
-          }
-        }
-        .padding(.horizontal, 6)
+      if isHostOnline(host) {
+        return .online
       }
-    }
+      return isHostOffline(host) ? .offline : .unconfirmed
+    }()
+    VeilConnectionPreviewThumbnail(
+      previewImage: previewImages[host.hostKey],
+      badge: badge,
+      isDark: darkTheme
+    )
   }
 
   // MARK: - Bottom Connection Card, Lock-Screen Unlock, Failure Recovery & 0.35s Zoom Transition
@@ -1573,224 +1516,92 @@ public struct HostListView: View {
               }
               .transition(.opacity)
             } else {
-              ZStack(alignment: .topTrailing) {
-                VStack(spacing: 0) {
-                  let heroThumbnailBox = Color.clear
-                    .frame(width: thumbW, height: thumbH)
-                    .overlay {
-                      thumbnailContent(for: resolvedHost, darkTheme: isDark)
-                        .opacity(failedContext == nil ? 1.0 : 0.72)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                      RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.75)
-                    )
-                    .shadow(color: Color.black.opacity(isDark ? 0.24 : 0.08), radius: 10, y: 4)
-                    .opacity(isZooming ? 0 : 1)
-                    .onGeometryChange(for: CGRect.self) { proxy in
-                      proxy.frame(in: .named("connectionForegroundSpace"))
-                    } action: { rect in
-                      if rect.width > 10, rect.height > 10 {
-                        connectionThumbnailRect = rect
-                      }
-                    }
-                    .accessibilityIdentifier("connectionHeroThumbnail")
+              let effectiveRouteText: String? = if failedContext != nil {
+                routeDescriptor?.displayText
+              } else if session.routeSource != nil {
+                routeDescriptor?.displayText
+              } else {
+                dialingRouteCaption ?? routeDescriptor?.displayText ?? lastNonEmptyRouteText
+              }
 
-                  if matchesGridHero {
-                    heroThumbnailBox
-                      .matchedGeometryEffect(id: heroThumbID, in: hostHeroNamespace)
-                  } else {
-                    heroThumbnailBox
-                  }
-
-                  let effectiveRouteText: String? = if failedContext != nil {
-                    routeDescriptor?.displayText
-                  } else if session.routeSource != nil {
-                    routeDescriptor?.displayText
-                  } else {
-                    dialingRouteCaption ?? routeDescriptor?.displayText ?? lastNonEmptyRouteText
-                  }
-                  if let routeText = effectiveRouteText {
-                    Spacer().frame(height: isCompactLandscapeCard ? 6 : 10)
-
-                    Text(routeText)
-                      .font(.system(size: isCompactLandscapeCard ? 12 : 12.5, weight: .medium).monospacedDigit())
-                      .foregroundStyle(.secondary)
-                      .lineLimit(1)
-                      .truncationMode(.middle)
-                      .accessibilityIdentifier("bottomCardConnectionRoute")
-                  }
-                  Color.clear
-                    .frame(width: 0, height: 0)
-                    .onChange(of: routeDescriptor?.displayText) { _, nextRoute in
-                      if let nextRoute, !nextRoute.isEmpty {
-                        lastNonEmptyRouteText = nextRoute
-                      }
-                    }
-
-                  Spacer().frame(height: isCompactLandscapeCard ? 8 : 12)
-
-                  let cardTitleView = Text(resolvedHost.displayName)
-                    .font(.system(size: isCompactLandscapeCard ? 17 : 19, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .frame(height: isCompactLandscapeCard ? 21 : 24)
-
-                  if matchesGridHero {
-                    cardTitleView
-                      .matchedGeometryEffect(
-                        id: heroTitleID,
-                        in: hostHeroNamespace,
-                        properties: .position
-                      )
-                  } else {
-                    cardTitleView
-                  }
-
-                  Spacer().frame(height: isCompactLandscapeCard ? 5 : 8)
-
-                  if let failed = failedContext {
-                    let wakeTargetHost = hosts.first(where: { $0.hostKey == failed.host.hostKey }) ?? failed.host
-
-                    HStack(alignment: .top, spacing: 6) {
-                      Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(VeilSurface.errorRed)
-                        .padding(.top, 2)
-                      Text(failed.message)
-                        .font(.system(size: isCompactLandscapeCard ? 13 : 13.5, weight: .medium))
-                        .foregroundStyle(.primary.opacity(0.86))
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.horizontal, 6)
-                    .matchedGeometryEffect(id: "cardStatus", in: bottomCardMorphNamespace, properties: .position)
-                    .transition(.opacity)
-                    .accessibilityIdentifier("bottomCardConnectionError")
-
-                    Spacer().frame(height: isCompactLandscapeCard ? 12 : 18)
-
-                    VStack(spacing: isCompactLandscapeCard ? 8 : 10) {
-                      if wakeTargetHost.hasValidMACAddress {
-                        BottomCardWakeAndReconnectButton(
-                          host: wakeTargetHost,
-                          isDark: isDark,
-                          isCompact: isCompactLandscapeCard,
-                          store: trustedStore
-                        ) {
-                          retryFailedConnection(failed)
-                        }
-                      }
-
-                      HStack(spacing: 10) {
-                        Button {
-                          openEditForFailedConnection(failed)
-                        } label: {
-                          Text("修改地址")
-                            .font(.system(size: isCompactLandscapeCard ? 14.5 : 15, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: isCompactLandscapeCard ? 40 : 48)
-                            .background(VeilBottomCardPalette.pillFill(isDark: isDark), in: Capsule())
-                        }
-                        .buttonStyle(.veilControl)
-                        .accessibilityIdentifier("editFailedAddressButton")
-
-                        Button {
-                          retryFailedConnection(failed)
-                        } label: {
-                          Text("重试")
-                            .font(.system(size: isCompactLandscapeCard ? 14.5 : 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: isCompactLandscapeCard ? 40 : 48)
-                            .background(Color.accentColor, in: Capsule())
-                        }
-                        .buttonStyle(.veilControl)
-                        .accessibilityIdentifier("retryFailedConnectionButton")
-                      }
-                    }
-                    .matchedGeometryEffect(id: "cardAction", in: bottomCardMorphNamespace)
-                    .transition(.opacity)
-                  } else {
-                    let reconnectAttemptNumber: Int? = if case .reconnecting(let attempt, _) = session.state {
-                      max(1, attempt)
-                    } else if session.isAutoReconnecting {
-                      1
-                    } else {
-                      nil
-                    }
-                    let statusText: String = if let attempt = reconnectAttemptNumber {
-                      switch session.dialPhase {
-                      case .racingDirect:
-                        "正在第 \(attempt) 次并行重连…"
-                      case .dialingCloudflare:
-                        "正在第 \(attempt) 次经 Cloudflare 重连…"
-                      default:
-                        "正在第 \(attempt) 次重连…"
-                      }
-                    } else if effectiveIsPreparing || session.routeSource != nil {
-                      session.routeSource?.connectedStatusLabel ?? "正在准备屏幕"
-                    } else {
-                      switch session.dialPhase {
-                      case .racingDirect:
-                        "正在并行连接…"
-                      case .dialingCloudflare:
-                        "正在通过 Cloudflare 连接…"
-                      case .dialingTailnetRelay:
-                        "正在通过 Tailscale 中继连接…"
-                      default:
-                        "正在连接…"
-                      }
-                    }
-                    HStack(spacing: 7) {
-                      ProgressView()
-                        .controlSize(.small)
-                      Text(statusText)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.opacity)
-                    }
-                    .frame(height: 20)
-                    .clipped()
-                    .animation(VeilMotion.control, value: statusText)
-                    .matchedGeometryEffect(id: "cardStatus", in: bottomCardMorphNamespace, properties: .position)
-                    .accessibilityIdentifier("bottomCardConnectionStatus")
-
-                    Spacer().frame(height: isCompactLandscapeCard ? 12 : 20)
-
-                    BottomCardCancelButton(
-                      title: "取消",
-                      isDark: isDark,
-                      isCompact: isCompactLandscapeCard
-                    ) {
-                      cancelActiveConnection()
-                    }
-                    .matchedGeometryEffect(id: "cardAction", in: bottomCardMorphNamespace)
-                    .accessibilityIdentifier("cancelConnectionButton")
-                  }
+              let fallbackBadge: VeilConnectionPreviewThumbnail.FallbackBadge = {
+                if case .trusted(let info) = onlineStatus[resolvedHost.hostKey], info.locked != nil {
+                  return .locked
                 }
-                .frame(maxWidth: .infinity)
+                if isHostOnline(resolvedHost) {
+                  return .online
+                }
+                return isHostOffline(resolvedHost) ? .offline : .unconfirmed
+              }()
 
-                if failedContext != nil {
-                  Button {
-                    transitionController.dismissFailureOverlay()
-                  } label: {
-                    Image(systemName: "xmark")
-                      .font(.system(size: 12, weight: .bold))
-                      .foregroundStyle(.secondary)
-                      .frame(width: 28, height: 28)
-                      .background(VeilBottomCardPalette.pillFill(isDark: isDark), in: Circle())
+              let cardMode: ConnectionBottomCardContent.Mode = if let failed = failedContext {
+                .hostListFailed(
+                  message: failed.message,
+                  wakeHost: hosts.first(where: { $0.hostKey == failed.host.hostKey }) ?? failed.host,
+                  wakeStore: trustedStore,
+                  onEditAddress: { openEditForFailedConnection(failed) },
+                  onRetry: { retryFailedConnection(failed) },
+                  onDismiss: { transitionController.dismissFailureOverlay() }
+                )
+              } else {
+                {
+                  let reconnectAttemptNumber: Int? = if case .reconnecting(let attempt, _) = session.state {
+                    max(1, attempt)
+                  } else if session.isAutoReconnecting {
+                    1
+                  } else {
+                    nil
                   }
-                  .buttonStyle(.veilCompactIcon)
-                  .offset(y: -6)
-                  .accessibilityLabel("关闭")
-                  .accessibilityIdentifier("dismissFailedCardButton")
+                  let statusText: String = if let attempt = reconnectAttemptNumber {
+                    switch session.dialPhase {
+                    case .racingDirect:
+                      "正在第 \(attempt) 次并行重连…"
+                    case .dialingCloudflare:
+                      "正在第 \(attempt) 次经 Cloudflare 重连…"
+                    default:
+                      "正在第 \(attempt) 次重连…"
+                    }
+                  } else if effectiveIsPreparing || session.routeSource != nil {
+                    session.routeSource?.connectedStatusLabel ?? "正在准备屏幕"
+                  } else {
+                    switch session.dialPhase {
+                    case .racingDirect:
+                      "正在并行连接…"
+                    case .dialingCloudflare:
+                      "正在通过 Cloudflare 连接…"
+                    case .dialingTailnetRelay:
+                      "正在通过 Tailscale 中继连接…"
+                    default:
+                      "正在连接…"
+                    }
+                  }
+                  return .connecting(statusText: statusText, onCancel: cancelActiveConnection)
+                }()
+              }
+
+              ConnectionBottomCardContent(
+                hostName: resolvedHost.displayName,
+                previewImage: previewImages[resolvedHost.hostKey],
+                fallbackBadge: fallbackBadge,
+                routeText: effectiveRouteText,
+                mode: cardMode,
+                isDark: isDark,
+                isCompactLandscape: isCompactLandscapeCard,
+                isZooming: isZooming,
+                heroThumbID: matchesGridHero ? heroThumbID : nil,
+                heroTitleID: matchesGridHero ? heroTitleID : nil,
+                heroNamespace: matchesGridHero ? hostHeroNamespace : nil,
+                morphNamespace: bottomCardMorphNamespace,
+                thumbnailCoordinateSpaceName: "connectionForegroundSpace",
+                onThumbnailFrameChanged: { rect in
+                  connectionThumbnailRect = rect
+                }
+              )
+              .onChange(of: routeDescriptor?.displayText) { _, nextRoute in
+                if let nextRoute, !nextRoute.isEmpty {
+                  lastNonEmptyRouteText = nextRoute
                 }
               }
-              .transition(.opacity)
             }
           }
           .opacity(isZooming ? 0 : 1)

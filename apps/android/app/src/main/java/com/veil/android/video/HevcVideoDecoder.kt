@@ -36,6 +36,7 @@ class HevcVideoDecoder(
     private val pendingInputIndices = ArrayDeque<Int>()
     private val pendingAccessUnits = ArrayDeque<QueuedUnit>()
     private val epochGen = AtomicLong(1L)
+    private val qualifyingEpoch = AtomicLong(1L)
     @Volatile private var activeCodecEpoch: Long = 1L
     private val lastKeyframeRequestMs = AtomicLong(0L)
     private val renderedFrameCounter = AtomicLong(0L)
@@ -45,6 +46,9 @@ class HevcVideoDecoder(
 
     private val _hasRenderedFirstFrame = MutableStateFlow(false)
     val hasRenderedFirstFrame: StateFlow<Boolean> = _hasRenderedFirstFrame.asStateFlow()
+
+    private val _hasRenderedFrameInConnection = MutableStateFlow(false)
+    val hasRenderedFrameInConnection: StateFlow<Boolean> = _hasRenderedFrameInConnection.asStateFlow()
 
     val decodedFrameCount: Long get() = renderedFrameCounter.get()
 
@@ -121,7 +125,7 @@ class HevcVideoDecoder(
 
         val unit = VideoSinkBox.CachedAccessUnit(
             annexB = packet.nalUnits,
-            isKeyframe = packet.keyframe,
+            isKeyframe = packet.keyframe && packet.nalUnits.isNotEmpty(),
             sentAtUs = packet.sentAt,
             hasParameterSets = info.hasParameterSets,
         )
@@ -135,7 +139,7 @@ class HevcVideoDecoder(
                 requestKeyframeIfAllowed()
                 return@post
             }
-            if (unit.isKeyframe) {
+            if (unit.isKeyframe && unit.annexB.isNotEmpty()) {
                 waitingForKeyframe = false
             }
             val ptsUs = nextPtsUs(unit.sentAtUs)
@@ -160,9 +164,11 @@ class HevcVideoDecoder(
     /** Resets first-frame state, GOP cache, and queued units when starting or leaving a session. */
     fun resetForNewSession() {
         val nextEpoch = epochGen.incrementAndGet()
+        qualifyingEpoch.set(nextEpoch)
         renderedFrameCounter.set(0L)
         _videoFps.value = 0.0
         _hasRenderedFirstFrame.value = false
+        _hasRenderedFrameInConnection.value = false
         sinkBox.clear()
         val h = handler ?: run {
             activeCodecEpoch = nextEpoch
@@ -185,6 +191,87 @@ class HevcVideoDecoder(
                 }
             }
             if (nextEpoch > activeCodecEpoch) activeCodecEpoch = nextEpoch
+        }
+    }
+
+    /**
+     * Isolates transport reconnect by advancing epoch, resetting GOP/keyframe gating, flushing queued
+     * buffers, and resetting per-connection first-frame state while letting the UI keep a frozen bridge frame.
+     */
+    fun resetForReconnect() {
+        val nextEpoch = epochGen.incrementAndGet()
+        qualifyingEpoch.set(nextEpoch)
+        _hasRenderedFrameInConnection.value = false
+        sinkBox.clear()
+        Log.i(TAG, "resetForReconnect epoch=$nextEpoch totalRendered=${renderedFrameCounter.get()}")
+        val h = handler ?: run {
+            activeCodecEpoch = nextEpoch
+            return
+        }
+        h.post {
+            pendingAccessUnits.clear()
+            pendingInputIndices.clear()
+            waitingForKeyframe = true
+            firstSentAtUs = null
+            lastPtsUs = -1L
+            val active = codec
+            if (active != null) {
+                runCatching {
+                    active.flush()
+                    active.start()
+                }.onFailure {
+                    Log.w(TAG, "resetForReconnect flush failed, recreating codec: ${it.message}")
+                    val surface = currentSurface
+                    releaseCodecOnThread()
+                    if (surface != null && surface.isValid) {
+                        configureCodecOnThread(surface, maxOf(1280, outputWidth), maxOf(720, outputHeight))
+                    }
+                }
+            } else {
+                val surface = currentSurface
+                if (surface != null && surface.isValid) {
+                    configureCodecOnThread(surface, maxOf(1280, outputWidth), maxOf(720, outputHeight))
+                }
+            }
+            if (nextEpoch > activeCodecEpoch) activeCodecEpoch = nextEpoch
+        }
+    }
+
+    /** Repairs a stalled or unconfigured decoder pipeline after reconnect and requests a fresh keyframe. */
+    fun recoverPipelineAfterReconnect() {
+        val nextEpoch = epochGen.incrementAndGet()
+        qualifyingEpoch.set(nextEpoch)
+        _hasRenderedFrameInConnection.value = false
+        sinkBox.clear()
+        Log.w(TAG, "recoverPipelineAfterReconnect epoch=$nextEpoch hasCodec=${codec != null}")
+        val h = handler ?: run {
+            activeCodecEpoch = nextEpoch
+            requestKeyframeIfAllowed(force = true)
+            return
+        }
+        h.post {
+            pendingAccessUnits.clear()
+            pendingInputIndices.clear()
+            waitingForKeyframe = true
+            firstSentAtUs = null
+            lastPtsUs = -1L
+            val active = codec
+            val surface = currentSurface
+            if (active != null) {
+                runCatching {
+                    active.flush()
+                    active.start()
+                }.onFailure {
+                    releaseCodecOnThread()
+                    if (surface != null && surface.isValid) {
+                        configureCodecOnThread(surface, maxOf(1280, outputWidth), maxOf(720, outputHeight))
+                    }
+                }
+            } else if (surface != null && surface.isValid) {
+                configureCodecOnThread(surface, maxOf(1280, outputWidth), maxOf(720, outputHeight))
+            }
+            if (nextEpoch > activeCodecEpoch) activeCodecEpoch = nextEpoch
+            requestKeyframeIfAllowed(force = true)
         }
     }
 
@@ -286,7 +373,9 @@ class HevcVideoDecoder(
                     if (info.size > 0) {
                         telemetry?.recordDecodeOutput()
                     }
-                    val render = shouldRenderOutputBuffer(info.size, epochGen.get(), activeCodecEpoch)
+                    val currentEpoch = epochGen.get()
+                    val codecEpoch = activeCodecEpoch
+                    val render = shouldRenderOutputBuffer(info.size, currentEpoch, codecEpoch)
                     val releasedOk = runCatching {
                         mc.releaseOutputBuffer(index, render)
                         true
@@ -299,6 +388,11 @@ class HevcVideoDecoder(
                         if (!_hasRenderedFirstFrame.value) {
                             _hasRenderedFirstFrame.value = true
                             Log.i(TAG, "first frame rendered size=${if (outputWidth > 0) outputWidth else safeW}x${if (outputHeight > 0) outputHeight else safeH}")
+                        }
+                        if (!_hasRenderedFrameInConnection.value &&
+                            shouldMarkConnectionFrameRendered(currentEpoch, codecEpoch, qualifyingEpoch.get())
+                        ) {
+                            _hasRenderedFrameInConnection.value = true
                         }
                         recordFpsTick()
                         val reportedW = if (outputWidth > 0) outputWidth else safeW
@@ -558,5 +652,11 @@ class HevcVideoDecoder(
             currentEpoch: Long,
             codecEpoch: Long,
         ): Boolean = infoSize > 0 && currentEpoch == codecEpoch
+
+        internal fun shouldMarkConnectionFrameRendered(
+            currentEpoch: Long,
+            codecEpoch: Long,
+            qualifyingEpoch: Long,
+        ): Boolean = currentEpoch == codecEpoch && codecEpoch >= qualifyingEpoch
     }
 }

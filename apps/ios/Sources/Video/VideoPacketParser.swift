@@ -86,7 +86,6 @@ public final class VideoPacketParser: @unchecked Sendable {
       if !parameterSets.isEmpty {
         if let newFormat = makeFormatDescription(codec: codec, parameterSets: parameterSets) {
           formatDescription = newFormat
-          waitingForKeyframe = false
         }
       }
 

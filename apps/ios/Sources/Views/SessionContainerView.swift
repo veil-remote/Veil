@@ -1054,8 +1054,10 @@ public struct SessionContainerView: View {
   @State private var reconnectBannerHideTask: Task<Void, Never>? = nil
   @State private var lastReconnectAttempt: Int = 1
   @State private var lastReconnectReason: String = ""
+  @State private var lastReconnectRouteText: String? = nil
   #if DEBUG
   @State private var debugForceReconnectBannerVisible = false
+  @State private var debugForceReconnectFailedMessage: String? = nil
   #endif
 
   public init(
@@ -1538,8 +1540,11 @@ public struct SessionContainerView: View {
     let shouldPreMountCanvas: Bool = {
       if isStreaming { return true }
       if externalDisplayCoordinator.isOutputtingToExternalDisplay { return true }
-      if case .startingSession = session.state { return true }
-      return false
+      if isReconnectBannerVisible || session.isAutoReconnecting { return true }
+      switch session.state {
+      case .startingSession, .reconnecting: return true
+      default: return false
+      }
     }()
 
     return ZStack {
@@ -1680,7 +1685,7 @@ public struct SessionContainerView: View {
             }
           )
           .ignoresSafeArea()
-          .opacity((isStreaming || externalDisplayCoordinator.isOutputtingToExternalDisplay) && !(launcherPresentationMode == .fullScreenEntry && showLibrarySheet) ? 1 : 0)
+          .opacity((isStreaming || externalDisplayCoordinator.isOutputtingToExternalDisplay || isReconnectBannerVisible) && !(launcherPresentationMode == .fullScreenEntry && showLibrarySheet) ? 1 : 0)
           .allowsHitTesting((isStreaming || externalDisplayCoordinator.isOutputtingToExternalDisplay) && session.lockedUser == nil && activePopover == .none && !showLibrarySheet && !hasAnyModalSheet)
           .zIndex(0)
         }
@@ -2098,36 +2103,100 @@ public struct SessionContainerView: View {
       }
 
       if isReconnectBannerVisible && session.lockedUser == nil {
+        let isDark = systemColorScheme == .dark
         let canWakeHost = session.activeTrustedHost?.hasValidMACAddress == true
-        VeilBottomCardModalOverlay(
-          isDark: true,
-          accessibilityIdentifier: "reconnectingBottomCard"
-        ) { isCompactLandscapeCard in
-          ReconnectingBottomCardContent(
-            attempt: lastReconnectAttempt,
-            reason: lastReconnectReason,
+        let hostDisplayName = session.activeTrustedHost?.displayName ?? session.hostInfo?.computerName ?? "Mac"
+        let cardPreviewImage: UIImage? = session.initialVideoFrameImage
+          ?? initialPreviewImage
+          ?? session.activeHostKey.flatMap { key in
+            trustedStore?.loadPreview(for: key).flatMap(UIImage.init(data:))
+          }
+        let resolvedRouteText = ConnectionRouteDescriptor.resolve(
+          routeSource: session.routeSource,
+          pathKind: session.pathKind,
+          peerIP: session.activePeerIP,
+          endpointHost: session.activeEndpoint?.host ?? session.currentDialingEndpoint?.host,
+          fallbackHost: session.activeTrustedHost?.addresses.first?.host
+        )?.displayText ?? lastReconnectRouteText
+        let failedMessage: String? = {
+          #if DEBUG
+          if let forced = debugForceReconnectFailedMessage {
+            return forced
+          }
+          #endif
+          if case .failed(let message) = session.state {
+            return message
+          }
+          return nil
+        }()
+        let statusText: String = switch session.dialPhase {
+        case .racingDirect:
+          "正在第 \(lastReconnectAttempt) 次并行重连…"
+        case .dialingCloudflare:
+          "正在第 \(lastReconnectAttempt) 次经 Cloudflare 重连…"
+        case .dialingTailnetRelay:
+          "正在第 \(lastReconnectAttempt) 次经 Tailscale 中继重连…"
+        default:
+          "正在第 \(lastReconnectAttempt) 次重连…"
+        }
+        let onDisconnectAction: () -> Void = {
+          #if DEBUG
+          debugForceReconnectBannerVisible = false
+          debugForceReconnectFailedMessage = nil
+          #endif
+          isReconnectBannerVisible = false
+          reconnectWakeFeedback = nil
+          triggerDisconnectCollapseIfNeeded()
+          session.disconnect()
+        }
+        let onWakeAction: () -> Void = {
+          Task { await sendWakeFromReconnectBanner() }
+        }
+        let cardMode: ConnectionBottomCardContent.Mode = if let failedMessage {
+          .sessionFailed(
+            message: failedMessage,
+            canWakeHost: canWakeHost,
+            isSendingWake: isSendingReconnectWake,
+            wakeFeedback: reconnectWakeFeedback,
+            onRetryNow: {
+              HapticFeedback.shared.impact(.light)
+              #if DEBUG
+              debugForceReconnectFailedMessage = nil
+              #endif
+              session.retryFromMidSessionFailure()
+            },
+            onWake: onWakeAction,
+            onDisconnect: onDisconnectAction
+          )
+        } else {
+          .sessionReconnecting(
+            statusText: statusText,
+            reasonDetail: lastReconnectReason,
             recovery: session.recoveryState,
             canWakeHost: canWakeHost,
             isSendingWake: isSendingReconnectWake,
             wakeFeedback: reconnectWakeFeedback,
-            isDark: true,
-            isCompactLandscape: isCompactLandscapeCard,
             onRetryNow: {
               HapticFeedback.shared.impact(.light)
               session.triggerImmediateRecoveryProbe()
             },
-            onWake: {
-              Task { await sendWakeFromReconnectBanner() }
-            },
-            onDisconnect: {
-              #if DEBUG
-              debugForceReconnectBannerVisible = false
-              #endif
-              isReconnectBannerVisible = false
-              reconnectWakeFeedback = nil
-              triggerDisconnectCollapseIfNeeded()
-              session.disconnect()
-            }
+            onWake: onWakeAction,
+            onDisconnect: onDisconnectAction
+          )
+        }
+
+        VeilBottomCardModalOverlay(
+          isDark: isDark,
+          accessibilityIdentifier: "reconnectingBottomCard"
+        ) { isCompactLandscapeCard in
+          ConnectionBottomCardContent(
+            hostName: hostDisplayName,
+            previewImage: cardPreviewImage,
+            fallbackBadge: failedMessage == nil ? .reconnecting : .failed,
+            routeText: resolvedRouteText,
+            mode: cardMode,
+            isDark: isDark,
+            isCompactLandscape: isCompactLandscapeCard
           )
         }
         .zIndex(6)
@@ -2412,10 +2481,8 @@ public struct SessionContainerView: View {
             session.requestDisplayModeReconfiguration(to: latestPixelSize, reason: "sessionReadyCatchUp")
           }
         }
-        if newState == .idle || {
-          if case .failed = newState { return true }
-          return false
-        }() {
+        let isFailedState: Bool = if case .failed = newState { true } else { false }
+        if newState == .idle || isFailedState {
           activePopover = .none
           showIslandDisconnectConfirm = false
           editingIslandShortcutSlot = nil
@@ -2423,12 +2490,14 @@ public struct SessionContainerView: View {
             showLibrarySheet = false
           }
           autoKeyboardController.reset()
-          externalDisplayCoordinator.detachSession(canvas: canvasControllerBox.controller)
           resetLocalViewportZoomState(animated: false)
           lockKeyboardObserver.reset()
           keyboardOverlapHeight = 0
-          hudWindowController.teardown()
           dismissWindowLaunchTransition(animated: false)
+          if newState == .idle {
+            externalDisplayCoordinator.detachSession(canvas: canvasControllerBox.controller)
+            hudWindowController.teardown()
+          }
         } else {
           if case .reconnecting = newState {
             resetLocalViewportZoomState(animated: false)
@@ -2446,6 +2515,9 @@ public struct SessionContainerView: View {
       }
       .onChange(of: session.reconnectDialTarget) { _, _ in
         syncReconnectBannerState()
+      }
+      .onChange(of: session.hostFeatures) { _, _ in
+        configureExternalDisplayRouting(canvas: canvasControllerBox.controller)
       }
       .onChange(of: session.isLaunchTransitionMaskActive) { wasActive, isNowActive in
         if wasActive && !isNowActive && activeLaunchTransition != nil {
@@ -2483,8 +2555,8 @@ public struct SessionContainerView: View {
         guard !Task.isCancelled else { return }
         isContainerPresentationSettled = true
       }
-      .task(id: session.receivedVideoFrames > 0) {
-        guard session.receivedVideoFrames > 0 else {
+      .task(id: session.receivedVideoFrames > 0 && session.hasRenderedFirstSampleInCurrentConnection) {
+        guard session.receivedVideoFrames > 0, session.hasRenderedFirstSampleInCurrentConnection else {
           isLiveVideoLayerRevealed = false
           return
         }
@@ -4448,12 +4520,27 @@ public struct SessionContainerView: View {
       showLibrarySheet = false
       lastReconnectAttempt = 2
       lastReconnectReason = "正在尝试连接 192.168.1.100:5988"
+      lastReconnectRouteText = "局域网 · 192.168.1.100"
+      debugForceReconnectFailedMessage = nil
       debugForceReconnectBannerVisible = true
       withAnimation(VeilMotion.emphasis) {
         isReconnectBannerVisible = true
       }
     } else if cmd == "clearSimulatedReconnecting" {
       debugForceReconnectBannerVisible = false
+      debugForceReconnectFailedMessage = nil
+      syncReconnectBannerState()
+    } else if cmd == "simulateReconnectFailed" {
+      activePopover = .none
+      showLibrarySheet = false
+      lastReconnectRouteText = "Cloudflare · 远程信令"
+      debugForceReconnectBannerVisible = false
+      debugForceReconnectFailedMessage = "等待 Mac 恢复已超时，请确认 Mac 已开机并运行 VeilHost 后重试。"
+      withAnimation(VeilMotion.emphasis) {
+        isReconnectBannerVisible = true
+      }
+    } else if cmd == "clearSimulatedReconnectFailed" {
+      debugForceReconnectFailedMessage = nil
       syncReconnectBannerState()
     } else if cmd == "simulateLaunchError" {
       activePopover = .none
@@ -4705,8 +4792,18 @@ public struct SessionContainerView: View {
   }
 
   private func syncReconnectBannerState() {
+    if let liveRoute = ConnectionRouteDescriptor.resolve(
+      routeSource: session.routeSource,
+      pathKind: session.pathKind,
+      peerIP: session.activePeerIP,
+      endpointHost: session.activeEndpoint?.host ?? session.currentDialingEndpoint?.host,
+      fallbackHost: session.activeTrustedHost?.addresses.first?.host
+    )?.displayText, !liveRoute.isEmpty {
+      lastReconnectRouteText = liveRoute
+    }
+
     #if DEBUG
-    if debugForceReconnectBannerVisible {
+    if debugForceReconnectBannerVisible || debugForceReconnectFailedMessage != nil {
       if !isReconnectBannerVisible {
         isReconnectBannerVisible = true
       }
@@ -4732,7 +4829,19 @@ public struct SessionContainerView: View {
       }
     }
 
-    if isReconnectingNow {
+    let isMidSessionFailure: Bool = {
+      if case .failed = session.state,
+         isReconnectBannerVisible
+          || session.hostInfo != nil
+          || session.initialVideoFrameImage != nil
+          || initialPreviewImage != nil
+      {
+        return true
+      }
+      return false
+    }()
+
+    if isReconnectingNow || isMidSessionFailure {
       reconnectBannerHideTask?.cancel()
       reconnectBannerHideTask = nil
       if !isReconnectBannerVisible {
@@ -4768,9 +4877,10 @@ public struct SessionContainerView: View {
         try? await Task.sleep(for: remaining)
         guard !Task.isCancelled else { return }
         reconnectBannerHideTask = nil
-        let stillActive: Bool = if case .reconnecting = session.state {
+        let stillActive: Bool = switch session.state {
+        case .reconnecting, .failed:
           true
-        } else {
+        default:
           session.isAutoReconnecting
         }
         guard !stillActive else { return }

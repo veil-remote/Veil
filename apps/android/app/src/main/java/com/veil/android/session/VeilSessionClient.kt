@@ -151,6 +151,12 @@ enum class TextInputEventKind {
     MOVED,
 }
 
+@Immutable
+data class NetworkPathSignature(
+    val isSatisfied: Boolean,
+    val transportSignature: String,
+)
+
 private enum class CandidateOrigin {
     CACHED,
     LAN,
@@ -254,6 +260,8 @@ class VeilSessionClient(
     @Volatile var onHostDisplayChanged: ((DisplaySize) -> Unit)? = null
     @Volatile var onDesktopModeSettled: ((DesktopMode, DisplaySize, Boolean) -> Unit)? = null
     @Volatile var onSessionDisconnected: (() -> Unit)? = null
+    @Volatile var onPrepareReconnect: (() -> Unit)? = null
+    @Volatile var onRecoverVideoPipeline: (() -> Unit)? = null
 
     private val sessionEpochGen = AtomicLong(0L)
     private val connectionEpochGen = AtomicLong(0L)
@@ -267,6 +275,12 @@ class VeilSessionClient(
     @Volatile private var autoReconnectEnabled = false
     @Volatile private var appInForeground = true
     @Volatile private var appLibraryOpen = false
+    @Volatile private var isRecoveringSession = false
+    @Volatile private var needsRestoreDesktopModeAfterReconnect = false
+    @Volatile private var hasReceivedVideoFrameInConnection = false
+    @Volatile private var hasRenderedVideoFrameInConnection = false
+    @Volatile private var reconnectBridgePreparedForCycle = false
+    @Volatile private var lastObservedNetworkPath: NetworkPathSignature? = null
 
     @Volatile private var clientDisplaySize = DisplaySize(1080, 2400)
     @Volatile private var clientDeviceName = "Android"
@@ -320,6 +334,8 @@ class VeilSessionClient(
 
     private var dialJob: Job? = null
     private var reconnectJob: Job? = null
+    private var networkPathDebounceJob: Job? = null
+    private var postReconnectVideoWatchdogJob: Job? = null
     private var recvJob: Job? = null
     private var reportJob: Job? = null
     private var dockMenuTimeoutJob: Job? = null
@@ -499,6 +515,14 @@ class VeilSessionClient(
     fun disconnect() {
         autoReconnectEnabled = false
         reconnectTarget = null
+        networkPathDebounceJob?.cancel()
+        networkPathDebounceJob = null
+        postReconnectVideoWatchdogJob?.cancel()
+        postReconnectVideoWatchdogJob = null
+        lastObservedNetworkPath = null
+        isRecoveringSession = false
+        needsRestoreDesktopModeAfterReconnect = false
+        reconnectBridgePreparedForCycle = false
         reconnectJob?.cancel()
         reconnectJob = null
         val newSessionEpoch = sessionEpochGen.incrementAndGet()
@@ -529,15 +553,106 @@ class VeilSessionClient(
         onSessionDisconnected?.invoke()
     }
 
-    /** Cancels backoff wait and dials immediately while in `Reconnecting` state (also resets exhausted window). */
+    /** Cancels backoff wait and dials immediately while in `Reconnecting` or `Failed` state (also resets exhausted window). */
     fun triggerImmediateReconnect() {
         val target = reconnectTarget ?: return
-        if (!autoReconnectEnabled) return
         if (target.sEpoch != activeSessionEpoch) return
+        if (_state.value.connectionState is ConnectionState.Failed) {
+            retryFromMidSessionFailure()
+            return
+        }
+        if (!autoReconnectEnabled) return
         val lastErr = _state.value.recovery?.lastError
+        prepareReconnectVideoBridgeIfNeeded()
         reconnectJob?.cancel()
         reconnectJob = null
         startReconnectLoop(target, initialError = lastErr, startImmediate = true)
+    }
+
+    /** Allows explicit user retry from a mid-session `ConnectionState.Failed` bottom card. */
+    fun retryFromMidSessionFailure() {
+        val target = reconnectTarget ?: return
+        if (target.sEpoch != activeSessionEpoch) return
+        autoReconnectEnabled = true
+        val lastErr = (_state.value.connectionState as? ConnectionState.Failed)?.message
+            ?: _state.value.recovery?.lastError
+        prepareReconnectVideoBridgeIfNeeded()
+        reconnectJob?.cancel()
+        reconnectJob = null
+        startReconnectLoop(target, initialError = lastErr, startImmediate = true)
+    }
+
+    /** Called by video decoder when a frame in the active connection epoch renders to surface. */
+    fun noteVideoFrameRenderedInConnection() {
+        hasRenderedVideoFrameInConnection = true
+        if (hasReceivedVideoFrameInConnection) {
+            postReconnectVideoWatchdogJob?.cancel()
+            postReconnectVideoWatchdogJob = null
+        }
+    }
+
+    /**
+     * Observes OS network path transitions (Wi-Fi <-> Cellular <-> VPN) with ~250ms debounce
+     * so stalled QUIC sockets fail over immediately without waiting for idle keepalive expiry.
+     */
+    fun notifyNetworkPathChanged(signature: NetworkPathSignature, immediate: Boolean = false) {
+        val previous = lastObservedNetworkPath
+        if (previous == signature) return
+        lastObservedNetworkPath = signature
+        val currentState = _state.value.connectionState
+        if (currentState == ConnectionState.Idle) return
+        val target = reconnectTarget ?: return
+        if (!autoReconnectEnabled || target.sEpoch != activeSessionEpoch) return
+
+        // While already reconnecting, regaining a valid path immediately skips backoff wait.
+        if (currentState == ConnectionState.Reconnecting) {
+            if (signature.isSatisfied) {
+                networkPathDebounceJob?.cancel()
+                networkPathDebounceJob = null
+                Log.i(TAG, "networkPath regained while Reconnecting sig=${signature.transportSignature} -> immediate dial")
+                triggerImmediateReconnect()
+            }
+            return
+        }
+
+        if (currentState != ConnectionState.Streaming && currentState != ConnectionState.StartingSession) {
+            return
+        }
+
+        // First baseline observation after session start shouldn't cause a spurious switchover.
+        if (previous == null && signature.isSatisfied) {
+            return
+        }
+
+        val sEpoch = target.sEpoch
+        networkPathDebounceJob?.cancel()
+        networkPathDebounceJob = scope.launch {
+            if (!immediate) {
+                delay(NETWORK_PATH_DEBOUNCE_MS)
+            }
+            if (!autoReconnectEnabled || activeSessionEpoch != sEpoch) return@launch
+            val latestPath = lastObservedNetworkPath ?: return@launch
+            val st = _state.value.connectionState
+            if (st != ConnectionState.Streaming && st != ConnectionState.StartingSession) return@launch
+            if (latestPath.isSatisfied) {
+                Log.i(TAG, "networkPath switched sig=${latestPath.transportSignature} -> proactive reconnect")
+                tearDownStaleConnectionForSwitch()
+                startReconnectLoop(target, initialError = "网络已切换，正在恢复连接…", startImmediate = true)
+            } else {
+                Log.w(TAG, "networkPath lost -> entering reconnecting")
+                tearDownStaleConnectionForSwitch()
+                startReconnectLoop(target, initialError = "网络连接已断开，等待恢复…", startImmediate = false)
+            }
+        }
+    }
+
+    internal fun simulateMidSessionFailedForTesting(message: String = "连接已中断") {
+        _state.update {
+            it.copy(
+                connectionState = ConnectionState.Failed(message),
+                recovery = null,
+            )
+        }
     }
 
     fun setAppInForeground(foreground: Boolean) {
@@ -958,6 +1073,14 @@ class VeilSessionClient(
         activeSessionEpoch = sEpoch
         val nextConnEpoch = connectionEpochGen.incrementAndGet()
         activeConnectionEpoch = nextConnEpoch
+        networkPathDebounceJob?.cancel()
+        networkPathDebounceJob = null
+        postReconnectVideoWatchdogJob?.cancel()
+        postReconnectVideoWatchdogJob = null
+        lastObservedNetworkPath = null
+        isRecoveringSession = false
+        needsRestoreDesktopModeAfterReconnect = false
+        reconnectBridgePreparedForCycle = false
         cancelAuxiliaryJobs()
         dialJob?.cancel()
         reconnectJob?.cancel()
@@ -1006,6 +1129,8 @@ class VeilSessionClient(
         sessionReadyReceived = false
         extensionProbeSent = false
         initialPreferredDesktopModeApplied = false
+        hasReceivedVideoFrameInConnection = false
+        hasRenderedVideoFrameInConnection = false
         pendingAppSwitchWindowId = null
         pendingAppSwitchFenceRev = 0L
         activeDockMenuRequestGen = 0L
@@ -1195,15 +1320,21 @@ class VeilSessionClient(
             conn.close()
             return
         }
+        val wasRecovering = _state.value.connectionState == ConnectionState.Reconnecting || isRecoveringSession
         val cEpoch = connectionEpochGen.incrementAndGet()
         activeConnectionEpoch = cEpoch
         activeConnection = conn
         if (identityKey.isNotEmpty()) localIdentityKey = identityKey.trim().lowercase()
         resetPerConnectionFlags()
+        reconnectBridgePreparedForCycle = false
+        isRecoveringSession = wasRecovering
+        if (wasRecovering && _state.value.activeDesktopMode == DesktopMode.FULL_DESKTOP) {
+            needsRestoreDesktopModeAfterReconnect = true
+        }
         dispatcher.attach(conn, cEpoch)
         Log.i(
             TAG,
-            "connected carrier=${conn.carrier} path=${conn.pathKind} route=$routeSource pq=${conn.isPostQuantum} rttMs=${conn.rttMs()} host=${conn.peerIp()}",
+            "connected carrier=${conn.carrier} path=${conn.pathKind} route=$routeSource recovering=$wasRecovering pq=${conn.isPostQuantum} rttMs=${conn.rttMs()} host=${conn.peerIp()}",
         )
 
         val initialRtt = conn.rttMs().toInt()
@@ -1217,7 +1348,7 @@ class VeilSessionClient(
                 rttMs = initialRtt,
                 recovery = null,
                 connectionEpoch = cEpoch,
-                reconnectEpoch = if (it.connectionState == ConnectionState.Reconnecting) it.reconnectEpoch + 1L else it.reconnectEpoch,
+                reconnectEpoch = if (wasRecovering) it.reconnectEpoch + 1L else it.reconnectEpoch,
             )
         }
 
@@ -1236,6 +1367,7 @@ class VeilSessionClient(
     }
 
     private fun handleIncomingFrame(frame: Frame, cEpoch: Long) {
+        if (cEpoch != activeConnectionEpoch) return
         when (frame.channel) {
             FfiChannel.CONTROL -> {
                 val response = runCatching { ControlResponse.decode(frame.payload) }
@@ -1249,6 +1381,11 @@ class VeilSessionClient(
             }
             FfiChannel.VIDEO -> {
                 val packet = runCatching { VideoPacket.decode(frame.payload) }.getOrNull() ?: return
+                hasReceivedVideoFrameInConnection = true
+                if (hasRenderedVideoFrameInConnection) {
+                    postReconnectVideoWatchdogJob?.cancel()
+                    postReconnectVideoWatchdogJob = null
+                }
                 videoTelemetry.recordHostPush(frame.payload.size)
                 receiverMetrics.recordVideoPacket(
                     sentAtUs = packet.sentAt,
@@ -1358,10 +1495,12 @@ class VeilSessionClient(
             }
             is ControlResponse.SessionReady -> {
                 sessionReadyReceived = true
+                val wasRecovering = isRecoveringSession
+                isRecoveringSession = false
                 activeConnection?.enterSession()
                 Log.i(
                     TAG,
-                    "sessionReady display=${response.display.width}x${response.display.height} video=${response.videoCodec} audio=${response.audioCodec} features=${_state.value.hostFeatures.map { it.rawValue }.sorted()}",
+                    "sessionReady recovering=$wasRecovering display=${response.display.width}x${response.display.height} video=${response.videoCodec} audio=${response.audioCodec} features=${_state.value.hostFeatures.map { it.rawValue }.sorted()}",
                 )
                 videoTelemetry.updateRequestedDisplay(response.display)
                 val readyRtt = activeConnection?.rttMs()?.toInt() ?: _rttMs.value
@@ -1390,6 +1529,9 @@ class VeilSessionClient(
                 configureDynamicStreamControlIfReady(cEpoch)
                 configureHiFiAudioIfReady(cEpoch)
                 applyPreferredDesktopModeIfReady(cEpoch)
+                if (wasRecovering) {
+                    startPostReconnectVideoWatchdog(cEpoch, activeSessionEpoch)
+                }
             }
             is ControlResponse.HostFeatures -> {
                 mergeExtendedFeatures(response.features, cEpoch)
@@ -1633,13 +1775,16 @@ class VeilSessionClient(
     }
 
     private fun applyPreferredDesktopModeIfReady(cEpoch: Long) {
-        if (initialPreferredDesktopModeApplied) return
         if (!sessionReadyReceived) return
-        if (preferredDesktopModeForSession != DesktopMode.FULL_DESKTOP) return
+        val shouldRestoreFullDesktop = needsRestoreDesktopModeAfterReconnect
+        val shouldApplyInitialFullDesktop = !initialPreferredDesktopModeApplied &&
+            preferredDesktopModeForSession == DesktopMode.FULL_DESKTOP
+        if (!shouldRestoreFullDesktop && !shouldApplyInitialFullDesktop) return
         if (HostFeature.FULL_DESKTOP !in _state.value.hostFeatures) return
         initialPreferredDesktopModeApplied = true
-        if (_state.value.activeDesktopMode != DesktopMode.FULL_DESKTOP) {
-            Log.i(TAG, "applying preferred FULL_DESKTOP after sessionReady")
+        needsRestoreDesktopModeAfterReconnect = false
+        if (shouldRestoreFullDesktop || _state.value.activeDesktopMode != DesktopMode.FULL_DESKTOP) {
+            Log.i(TAG, "applying FULL_DESKTOP after sessionReady restore=$shouldRestoreFullDesktop")
             setDesktopMode(DesktopMode.FULL_DESKTOP, _state.value.displaySize)
         }
     }
@@ -1858,8 +2003,63 @@ class VeilSessionClient(
         }
     }
 
+    private fun prepareReconnectVideoBridgeIfNeeded() {
+        if (reconnectBridgePreparedForCycle) return
+        reconnectBridgePreparedForCycle = true
+        onPrepareReconnect?.invoke()
+    }
+
+    private fun tearDownStaleConnectionForSwitch() {
+        prepareReconnectVideoBridgeIfNeeded()
+        postReconnectVideoWatchdogJob?.cancel()
+        postReconnectVideoWatchdogJob = null
+        cancelAuxiliaryJobs()
+        val nextConnEpoch = connectionEpochGen.incrementAndGet()
+        activeConnectionEpoch = nextConnEpoch
+        dispatcher.detach(nextConnEpoch)
+        recvJob?.cancel()
+        recvJob = null
+        val oldConn = activeConnection
+        activeConnection = null
+        oldConn?.close()
+    }
+
+    private fun startPostReconnectVideoWatchdog(cEpoch: Long, sEpoch: Long) {
+        postReconnectVideoWatchdogJob?.cancel()
+        postReconnectVideoWatchdogJob = scope.launch {
+            delay(WATCHDOG_KEYFRAME_DELAY_MS)
+            if (activeConnectionEpoch != cEpoch || activeSessionEpoch != sEpoch) return@launch
+            if (!hasReceivedVideoFrameInConnection || !hasRenderedVideoFrameInConnection) {
+                Log.i(TAG, "post-reconnect watchdog stage1 -> requestKeyframe (rx=$hasReceivedVideoFrameInConnection rendered=$hasRenderedVideoFrameInConnection)")
+                requestKeyframe()
+            } else {
+                return@launch
+            }
+            delay(WATCHDOG_PIPELINE_RECOVER_DELAY_MS - WATCHDOG_KEYFRAME_DELAY_MS)
+            if (activeConnectionEpoch != cEpoch || activeSessionEpoch != sEpoch) return@launch
+            if (!hasReceivedVideoFrameInConnection || !hasRenderedVideoFrameInConnection) {
+                Log.w(TAG, "post-reconnect watchdog stage2 -> recoverPipelineAfterReconnect + requestKeyframe")
+                onRecoverVideoPipeline?.invoke()
+                requestKeyframe()
+            } else {
+                return@launch
+            }
+            delay(WATCHDOG_RECONNECT_DELAY_MS - WATCHDOG_PIPELINE_RECOVER_DELAY_MS)
+            if (activeConnectionEpoch != cEpoch || activeSessionEpoch != sEpoch) return@launch
+            if (!hasReceivedVideoFrameInConnection && autoReconnectEnabled) {
+                val target = reconnectTarget ?: return@launch
+                if (target.sEpoch != activeSessionEpoch) return@launch
+                Log.w(TAG, "post-reconnect watchdog stage3 -> zero video frames arrived, proactive reconnect")
+                tearDownStaleConnectionForSwitch()
+                startReconnectLoop(target, initialError = "重连后画面未恢复，正在重新连接…", startImmediate = true)
+            }
+        }
+    }
+
     private fun handleTransportFailure(cEpoch: Long, error: Throwable) {
         if (cEpoch != activeConnectionEpoch) return
+        postReconnectVideoWatchdogJob?.cancel()
+        postReconnectVideoWatchdogJob = null
         cancelAuxiliaryJobs()
         dispatcher.detach(cEpoch)
         val oldConn = activeConnection
@@ -1871,6 +2071,7 @@ class VeilSessionClient(
         }
         val target = reconnectTarget
         if (autoReconnectEnabled && target != null && target.sEpoch == activeSessionEpoch) {
+            prepareReconnectVideoBridgeIfNeeded()
             startReconnectLoop(target, initialError = error.message, startImmediate = false)
         } else {
             _state.update {
@@ -1888,6 +2089,7 @@ class VeilSessionClient(
         startImmediate: Boolean,
     ) {
         reconnectJob?.cancel()
+        isRecoveringSession = true
         val maxWindowSec = recoveryWindowSeconds(autoReconnectAfterReboot)
         val startedAtMs = monotonicMs()
         _state.update {
@@ -2031,6 +2233,10 @@ class VeilSessionClient(
         private const val TAG = "VeilSession"
         private const val INPUT_TAG = "VeilInput"
         private const val FLICKER_TAG = "VeilFlicker"
+        const val NETWORK_PATH_DEBOUNCE_MS = 250L
+        const val WATCHDOG_KEYFRAME_DELAY_MS = 800L
+        const val WATCHDOG_PIPELINE_RECOVER_DELAY_MS = 2_200L
+        const val WATCHDOG_RECONNECT_DELAY_MS = 4_800L
         const val TAKE_CONTROL_THROTTLE_MS = 500L
         const val LAUNCHER_FETCH_MIN_INTERVAL_MS = 1_000L
         const val LAUNCHER_GAP_FETCH_COOLDOWN_MS = 2_000L

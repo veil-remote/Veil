@@ -43,6 +43,8 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
@@ -65,6 +67,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -536,280 +539,317 @@ fun ConnectionBottomCard(
                         fontWeight = FontWeight.Bold,
                     )
                 } else {
-                    // 16:10 Host Preview Thumbnail (Appended Requirement #2)
-                    Box(
-                        modifier = Modifier
-                            .size(width = thumbWidth, height = thumbHeight)
-                            .then(sharedThumbMod)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(Color(0xFF1A1D24), Color(0xFF101216)),
-                                ),
-                            )
-                            .border(0.5.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (previewBitmap != null) {
-                            Image(
-                                bitmap = previewBitmap,
-                                contentDescription = hostName,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.DesktopMac,
-                                contentDescription = null,
-                                tint = secondaryText.copy(alpha = 0.65f),
-                                modifier = Modifier.size(if (isCompactLandscape) 26.dp else 32.dp),
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = hostName,
-                        color = primaryText,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = sharedTitleMod,
+                    UnifiedConnectionBottomCardContent(
+                        hostName = hostName,
+                        routeCaption = routeCaption,
+                        previewBitmap = previewBitmap,
+                        isCompactLandscape = isCompactLandscape,
+                        statusText = statusSubtitle,
+                        isError = sessionState.connectionState is ConnectionState.Failed,
+                        showSpinner = sessionState.connectionState !is ConnectionState.Failed,
+                        isSessionRecovery = false,
+                        hasWakeOnLAN = onSendWakeOnLAN != null && !host.macAddress.isNullOrBlank(),
+                        onPrimaryRetry = {
+                            statusSubtitle = "正在建立安全连接…"
+                            onRetry()
+                        },
+                        onWakeOnLAN = onSendWakeOnLAN ?: {},
+                        onEditHost = onEditHost,
+                        onCancelOrDisconnect = onCancel,
+                        thumbModifier = sharedThumbMod,
+                        titleModifier = sharedTitleMod,
                     )
-                    if (routeCaption.isNotBlank()) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = routeCaption,
-                            color = secondaryText.copy(alpha = 0.78f),
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
+            }
+        }
+    }
+}
 
-                Spacer(Modifier.height(8.dp))
+@Composable
+fun ConnectionCardPreviewThumbnail(
+    hostName: String,
+    previewBitmap: ImageBitmap?,
+    isCompactLandscape: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val darkTheme = true
+    val secondaryText = VeilColors.secondaryText(darkTheme)
+    val thumbWidth = if (isCompactLandscape) 112.dp else 168.dp
+    val thumbHeight = if (isCompactLandscape) 70.dp else 105.dp
+    Box(
+        modifier = modifier
+            .size(width = thumbWidth, height = thumbHeight)
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF1A1D24), Color(0xFF101216)),
+                ),
+            )
+            .border(0.5.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (previewBitmap != null) {
+            Image(
+                bitmap = previewBitmap,
+                contentDescription = hostName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.DesktopMac,
+                contentDescription = null,
+                tint = secondaryText.copy(alpha = 0.65f),
+                modifier = Modifier.size(if (isCompactLandscape) 26.dp else 32.dp),
+            )
+        }
+    }
+}
 
-                val isFailed = sessionState.connectionState is ConnectionState.Failed
-                AnimatedContent(
-                    targetState = statusSubtitle,
-                    transitionSpec = {
-                        fadeIn(VeilMotion.controlSpring) togetherWith fadeOut(VeilMotion.dismissSpring)
-                    },
-                    label = "cardSubtitle",
-                ) { text ->
-                    val isErr = isFailed || (!sessionState.unlockError.isNullOrBlank() && text == sessionState.unlockError)
+@Composable
+fun UnifiedConnectionBottomCardContent(
+    hostName: String,
+    routeCaption: String,
+    previewBitmap: ImageBitmap?,
+    isCompactLandscape: Boolean,
+    statusText: String,
+    isError: Boolean,
+    showSpinner: Boolean,
+    isSessionRecovery: Boolean,
+    hasWakeOnLAN: Boolean,
+    onPrimaryRetry: () -> Unit,
+    onWakeOnLAN: () -> Unit,
+    onEditHost: (() -> Unit)? = null,
+    onCancelOrDisconnect: () -> Unit,
+    thumbModifier: Modifier = Modifier,
+    titleModifier: Modifier = Modifier,
+    modifier: Modifier = Modifier,
+) {
+    val darkTheme = true
+    val primaryText = VeilColors.primaryText(darkTheme)
+    val secondaryText = VeilColors.secondaryText(darkTheme)
+    val pillBg = VeilColors.bottomCardPill(darkTheme)
+    val accentBlue = VeilColors.systemBlue(darkTheme)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ConnectionCardPreviewThumbnail(
+            hostName = hostName,
+            previewBitmap = previewBitmap,
+            isCompactLandscape = isCompactLandscape,
+            modifier = thumbModifier,
+        )
+
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = hostName,
+            color = primaryText,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = titleModifier,
+        )
+        if (routeCaption.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = routeCaption,
+                color = secondaryText.copy(alpha = 0.78f),
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+        AnimatedContent(
+            targetState = statusText to isError,
+            transitionSpec = {
+                fadeIn(VeilMotion.controlSpring) togetherWith fadeOut(VeilMotion.dismissSpring)
+            },
+            label = "unifiedCardSubtitle",
+        ) { (text, errState) ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (errState) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = VeilColors.ErrorRedList,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else if (showSpinner) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = accentBlue,
+                    )
+                }
+                Text(
+                    text = text,
+                    color = if (errState) VeilColors.ErrorRedList else secondaryText,
+                    fontSize = 13.5.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        if (isSessionRecovery) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(CircleShape)
+                        .background(accentBlue)
+                        .veilClickable(VeilPressStyle.CONTROL, onClick = onPrimaryRetry),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        if (!isErr && stage != ConnectionCardStage.UNLOCKING) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
-                                color = accentBlue,
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
                         Text(
-                            text = text,
-                            color = if (isErr) VeilColors.ErrorRedList else secondaryText,
-                            fontSize = 13.5.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                        )
-                    }
-                }
-
-                if (stage == ConnectionCardStage.UNLOCKING) {
-                    Spacer(Modifier.height(14.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(pillBg)
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                    ) {
-                        if (manualPassword.isEmpty()) {
-                            Text("输入 Mac 登录密码", color = secondaryText, fontSize = 14.5.sp)
-                        }
-                        BasicTextField(
-                            value = manualPassword,
-                            onValueChange = { manualPassword = it },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            textStyle = TextStyle(color = primaryText, fontSize = 14.5.sp),
-                            cursorBrush = SolidColor(accentBlue),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(pwdFocus),
-                        )
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = if (passwordStore.canUseBiometricAuth()) "允许指纹/生物识别解锁" else "保存密码自动解锁",
-                            color = secondaryText,
-                            fontSize = 13.sp,
-                        )
-                        Switch(
-                            checked = saveAfterUnlock,
-                            onCheckedChange = { saveAfterUnlock = it },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = VeilColors.OnlineGreenList,
-                            ),
-                        )
-                    }
-
-                    if (passwordStore.hasSavedPassword(hostKey) &&
-                        passwordStore.savedProtectionMode(hostKey) == HostPasswordStore.ProtectionMode.BIOMETRIC &&
-                        activity != null
-                    ) {
-                        Spacer(Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(pillBg)
-                                .veilClickable(VeilPressStyle.CONTROL) { triggerManualBiometricUnlock() }
-                                .padding(horizontal = 14.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Fingerprint,
-                                contentDescription = null,
-                                tint = accentBlue,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text("使用生物识别解锁", color = accentBlue, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                                .clip(CircleShape)
-                                .background(pillBg)
-                                .veilClickable(VeilPressStyle.CONTROL, onClick = onCancel),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("断开", color = VeilColors.ErrorRedList, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                                .clip(CircleShape)
-                                .background(if (manualPassword.isNotEmpty()) accentBlue else accentBlue.copy(alpha = 0.4f))
-                                .veilClickable(VeilPressStyle.CONTROL, enabled = manualPassword.isNotEmpty()) {
-                                    statusSubtitle = "正在解锁 Mac…"
-                                    ringState = AvatarRingState.AUTHENTICATING
-                                    onUnlockPassword(manualPassword, saveAfterUnlock)
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("解锁", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                } else if (isFailed) {
-                    Spacer(Modifier.height(16.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clip(CircleShape)
-                                .background(accentBlue)
-                                .veilClickable(VeilPressStyle.CONTROL) {
-                                    statusSubtitle = "正在建立安全连接…"
-                                    onRetry()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("重试", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        if (onSendWakeOnLAN != null && !host.macAddress.isNullOrBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .height(44.dp)
-                                    .clip(CircleShape)
-                                    .background(pillBg)
-                                    .veilClickable(VeilPressStyle.CONTROL, onClick = onSendWakeOnLAN)
-                                    .padding(horizontal = 14.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PowerSettingsNew,
-                                        contentDescription = null,
-                                        tint = primaryText,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Text("唤醒", color = primaryText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                }
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clip(CircleShape)
-                                .background(pillBg)
-                                .veilClickable(VeilPressStyle.CONTROL, onClick = onEditHost),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("编辑地址", color = primaryText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(42.dp)
-                            .clip(CircleShape)
-                            .background(pillBg.copy(alpha = 0.65f))
-                            .veilClickable(VeilPressStyle.CONTROL, onClick = onCancel),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("关闭", color = secondaryText, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
-                    }
-                } else {
-                    Spacer(Modifier.height(16.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp)
-                            .clip(CircleShape)
-                            .background(pillBg)
-                            .veilClickable(VeilPressStyle.CONTROL, onClick = onCancel),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "取消",
-                            color = accentBlue,
-                            fontSize = 15.sp,
+                            text = if (isError) "重试" else "立即重试",
+                            color = Color.White,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
+                if (hasWakeOnLAN) {
+                    Box(
+                        modifier = Modifier
+                            .height(44.dp)
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .veilClickable(VeilPressStyle.CONTROL, onClick = onWakeOnLAN)
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PowerSettingsNew,
+                                contentDescription = null,
+                                tint = primaryText,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text("唤醒", color = primaryText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(0.8f)
+                        .height(44.dp)
+                        .clip(CircleShape)
+                        .background(VeilColors.ErrorRedSession.copy(alpha = 0.16f))
+                        .veilClickable(VeilPressStyle.CONTROL, onClick = onCancelOrDisconnect),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("断开", color = VeilColors.ErrorRedSession, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        } else if (isError) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(CircleShape)
+                        .background(accentBlue)
+                        .veilClickable(VeilPressStyle.CONTROL, onClick = onPrimaryRetry),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("重试", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+                if (hasWakeOnLAN) {
+                    Box(
+                        modifier = Modifier
+                            .height(44.dp)
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .veilClickable(VeilPressStyle.CONTROL, onClick = onWakeOnLAN)
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PowerSettingsNew,
+                                contentDescription = null,
+                                tint = primaryText,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text("唤醒", color = primaryText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                if (onEditHost != null) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .veilClickable(VeilPressStyle.CONTROL, onClick = onEditHost),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("编辑地址", color = primaryText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .clip(CircleShape)
+                    .background(pillBg.copy(alpha = 0.65f))
+                    .veilClickable(VeilPressStyle.CONTROL, onClick = onCancelOrDisconnect),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("关闭", color = secondaryText, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .clip(CircleShape)
+                    .background(pillBg)
+                    .veilClickable(VeilPressStyle.CONTROL, onClick = onCancelOrDisconnect),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "取消",
+                    color = accentBlue,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }

@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import ImageIO
+import Network
 import Observation
 import os
 import PinnaceProtocol
@@ -9,6 +10,47 @@ import UniformTypeIdentifiers
 
 private let sessionLog = Logger(subsystem: "com.veil.client", category: "Session")
 private let clipboardLog = Logger(subsystem: "com.veil.client", category: "Clipboard")
+
+public struct NetworkPathSignature: Equatable, Sendable {
+  public let isSatisfied: Bool
+  public let interfaceTypes: [String]
+  public let interfaceNames: [String]
+  public let isExpensive: Bool
+  public let isConstrained: Bool
+
+  public init(
+    isSatisfied: Bool,
+    interfaceTypes: [String],
+    interfaceNames: [String],
+    isExpensive: Bool,
+    isConstrained: Bool
+  ) {
+    self.isSatisfied = isSatisfied
+    self.interfaceTypes = interfaceTypes
+    self.interfaceNames = interfaceNames
+    self.isExpensive = isExpensive
+    self.isConstrained = isConstrained
+  }
+
+  public init(path: NWPath) {
+    self.isSatisfied = (path.status == .satisfied)
+    self.interfaceTypes = path.availableInterfaces.map { Self.label(for: $0.type) }
+    self.interfaceNames = path.availableInterfaces.map(\.name)
+    self.isExpensive = path.isExpensive
+    self.isConstrained = path.isConstrained
+  }
+
+  private static func label(for type: NWInterface.InterfaceType) -> String {
+    switch type {
+    case .wifi: "wifi"
+    case .cellular: "cellular"
+    case .wiredEthernet: "ethernet"
+    case .loopback: "loopback"
+    case .other: "other"
+    @unknown default: "unknown"
+    }
+  }
+}
 
 /// Serializes outbound frames so pointer/scroll/key/control/blob events strictly preserve FIFO order off MainActor.
 internal final class OrderedFrameSender: @unchecked Sendable {
@@ -1929,6 +1971,17 @@ public final class PinnaceSessionClient {
   public var onDisplayReconfigurationSkippedOrCancelled: (@MainActor () -> Void)?
 
   @ObservationIgnored
+  public var onPrepareReconnect: (@MainActor () -> UInt64)?
+
+  @ObservationIgnored
+  public var onRecoverVideoPipeline: (@MainActor () -> Void)?
+
+  public func setReconnectBridgeImageIfNeeded(_ image: UIImage?) {
+    guard let image else { return }
+    initialVideoFrameImage = image
+  }
+
+  @ObservationIgnored
   internal var onControlRequestSentForTesting: ((ControlRequest) -> Void)?
 
   @ObservationIgnored
@@ -2056,6 +2109,11 @@ public final class PinnaceSessionClient {
   private var lastRequestedDesktopMode: DesktopMode? = nil
   private var lastRequestedDesktopModeDisplay: DisplaySize? = nil
   private var hasNegotiatedHighFidelityAudio: Bool = false
+  @ObservationIgnored nonisolated(unsafe) private var networkPathMonitor: NWPathMonitor?
+  @ObservationIgnored private let networkPathQueue = DispatchQueue(label: "com.veil.client.netpath", qos: .utility)
+  @ObservationIgnored private var networkPathDebounceTask: Task<Void, Never>?
+  @ObservationIgnored private var boundNetworkPathSignature: NetworkPathSignature?
+  @ObservationIgnored private var lastObservedNetworkPathSignature: NetworkPathSignature?
 
   public init(
     identity: TransportIdentity,
@@ -2119,6 +2177,11 @@ public final class PinnaceSessionClient {
     }
   }
 
+  deinit {
+    networkPathMonitor?.cancel()
+    networkPathMonitor = nil
+  }
+
   public var isSessionPresented: Bool {
     switch state {
     case .idle: false
@@ -2157,7 +2220,7 @@ public final class PinnaceSessionClient {
       return
     }
 
-    tearDownConnectionOnly()
+    tearDownConnectionOnly(preservingReconnectBridge: false)
     reconnectTask?.cancel()
     reconnectTask = nil
     connectTask?.cancel()
@@ -2182,6 +2245,7 @@ public final class PinnaceSessionClient {
     wasAdmitted = false
     telemetry.resetAndMarkConnectStart()
     resetSessionRuntimeState()
+    startNetworkPathMonitor(epoch: epoch)
     adaptiveQualityController.isEnabled = qualitySettings.resolved(adaptiveDataSaverEnabled: adaptiveDataSaver).usesAdaptiveQuality
     hydrateCachedLauncherIfAvailable(for: resolvedExpectedKey)
     let initialEndpoints = preCollected.isEmpty ? cleaned : preCollected
@@ -2210,6 +2274,29 @@ public final class PinnaceSessionClient {
       adaptiveDataSaver: adaptiveDataSaverEnabled,
       qualitySettings: hostQualitySettings
     )
+  }
+
+  /// Retries from a mid-session `.failed` state (e.g. after reconnect timeout) without dismissing `SessionContainerView`.
+  public func retryFromMidSessionFailure() {
+    let hasCandidates = !collectDirectCandidates(passed: pendingEndpoints, expectedHostKey: activeHostKey).isEmpty
+    guard hasCandidates || canRemoteDial(expectedHostKey: activeHostKey) else { return }
+
+    tearDownConnectionOnly(preservingReconnectBridge: true)
+    reconnectTask?.cancel()
+    reconnectTask = nil
+    connectTask?.cancel()
+    connectTask = nil
+
+    if sessionEpoch == 0 {
+      sessionEpoch = 1
+    }
+    let epoch = sessionEpoch
+    autoReconnect = true
+    reconnectAttempt = 0
+    awaitingHostSelfRestartReconnect = false
+    recoveryState.finish()
+    startNetworkPathMonitor(epoch: epoch)
+    scheduleReconnect(reason: "正在重新连接…", epoch: epoch, immediate: true)
   }
 
   public func submitPairingCode(_ rawCode: String) {
@@ -2686,19 +2773,17 @@ public final class PinnaceSessionClient {
     let w = Int(dimensions.width.rounded())
     let h = Int(dimensions.height.rounded())
     guard w > 0, h > 0 else { return }
+    if minimumQualifyingVideoEpoch > 0 && videoEpoch < minimumQualifyingVideoEpoch {
+      return
+    }
     latestDecodedFrameSize = DisplaySize(width: w, height: h)
     if !hasRenderedFirstSampleInCurrentConnection {
       hasRenderedFirstSampleInCurrentConnection = true
     }
 
     if maskEvidenceMachine.isActive {
-      let isStalePreFlushFrame = maskEvidenceMachine.isLaunchMode
-        && minimumQualifyingVideoEpoch > 0
-        && videoEpoch < minimumQualifyingVideoEpoch
-      if !isStalePreFlushFrame {
-        maskEvidenceMachine.noteDecodedFrame(width: w, height: h, now: .now)
-        evaluateAndScheduleMaskEvidence()
-      }
+      maskEvidenceMachine.noteDecodedFrame(width: w, height: h, now: .now)
+      evaluateAndScheduleMaskEvidence()
     }
 
     guard case .reconfiguring = state,
@@ -4322,6 +4407,7 @@ public final class PinnaceSessionClient {
   public func disconnect() {
     sessionLog.notice("disconnect requested route=\(self.routeSource?.rawValue ?? "none", privacy: .public) hadConnection=\(self.connection != nil) epoch=\(self.sessionEpoch)")
     telemetry.writeJSONSnapshot()
+    stopNetworkPathMonitor()
     autoReconnect = false
     isAutoReconnecting = false
     awaitingHostSelfRestartReconnect = false
@@ -4337,7 +4423,7 @@ public final class PinnaceSessionClient {
     connectTask = nil
     reconnectTask?.cancel()
     reconnectTask = nil
-    tearDownConnectionOnly()
+    tearDownConnectionOnly(preservingReconnectBridge: false)
     hostQualitySettings = .default
     adaptiveQualityController.isEnabled = true
     resetSessionRuntimeState()
@@ -4887,7 +4973,7 @@ public final class PinnaceSessionClient {
       return
     }
     if connection != nil || receiveTask != nil {
-      tearDownConnectionOnly()
+      tearDownConnectionOnly(preservingReconnectBridge: isAutoReconnecting)
     }
     transportEpoch &+= 1
     let txEpoch = transportEpoch
@@ -5205,7 +5291,7 @@ public final class PinnaceSessionClient {
       reconnectDialTarget = nil
       recoveryState.finish()
       let msg = describeAuthFailure(reason)
-      tearDownConnectionOnly()
+      tearDownConnectionOnly(preservingReconnectBridge: wasAdmitted)
       state = .failed(message: msg)
 
     case .hello(let info):
@@ -5283,13 +5369,13 @@ public final class PinnaceSessionClient {
       clipboardMonitor.setSessionReady(true)
       subscribeExtensionCapabilitiesIfNeeded()
       if lockedUser == nil {
-        if launcherUpdatedAt == nil && !isFetchingLauncher {
+        if (wasRecovering || launcherUpdatedAt == nil) && !isFetchingLauncher {
           fetchLauncher()
         }
-        if supportsMenuBar, menuBar == nil {
+        if supportsMenuBar, (wasRecovering || menuBar == nil) {
           sendControl(.fetchMenuBar)
         }
-        if supportsTouchBar, touchBarItems.isEmpty {
+        if supportsTouchBar, (wasRecovering || touchBarItems.isEmpty) {
           sendControl(.fetchTouchBar)
         }
       }
@@ -5324,7 +5410,7 @@ public final class PinnaceSessionClient {
       isAutoReconnecting = false
       reconnectDialTarget = nil
       recoveryState.finish()
-      tearDownConnectionOnly()
+      tearDownConnectionOnly(preservingReconnectBridge: wasAdmitted)
       state = .failed(message: message)
 
     case .controller(let controller, let showsWindow):
@@ -6034,8 +6120,8 @@ public final class PinnaceSessionClient {
           else { return }
           self.hostSelfRestartFallbackTask = nil
           if self.wasAdmitted && (!self.pendingEndpoints.isEmpty || self.canRemoteDial(expectedHostKey: self.activeHostKey)) {
-            self.tearDownConnectionOnly()
-            self.scheduleReconnect(reason: "Mac 宿主正在重启，正在自动重连…", epoch: epoch)
+            self.tearDownConnectionOnly(preservingReconnectBridge: true)
+            self.scheduleReconnect(reason: "Mac 宿主正在重启，正在自动重连…", epoch: epoch, immediate: false)
           }
         }
       }
@@ -6201,7 +6287,7 @@ public final class PinnaceSessionClient {
       case .authenticationFailed(let reason):
         passkeyExchange = nil
         autoReconnect = false
-        tearDownConnectionOnly()
+        tearDownConnectionOnly(preservingReconnectBridge: false)
         state = .failed(message: describeAuthFailure(reason))
       }
     } catch {
@@ -6540,13 +6626,14 @@ public final class PinnaceSessionClient {
 
   private func handleTransportEnded(error: Error, epoch: UInt64, transportEpoch txEpoch: UInt64) {
     guard epoch == sessionEpoch, txEpoch == transportEpoch else { return }
-    tearDownConnectionOnly()
+    let willAutoReconnect = autoReconnect && wasAdmitted && (!pendingEndpoints.isEmpty || canRemoteDial(expectedHostKey: activeHostKey))
+    tearDownConnectionOnly(preservingReconnectBridge: willAutoReconnect || wasAdmitted)
 
     let reason = awaitingHostSelfRestartReconnect
       ? "Mac 宿主正在重启，正在自动重连…"
       : describeConnectionError(error)
-    if autoReconnect && wasAdmitted && (!pendingEndpoints.isEmpty || canRemoteDial(expectedHostKey: activeHostKey)) {
-      scheduleReconnect(reason: reason, epoch: epoch)
+    if willAutoReconnect {
+      scheduleReconnect(reason: reason, epoch: epoch, immediate: false)
     } else {
       isAutoReconnecting = false
       awaitingHostSelfRestartReconnect = false
@@ -6555,7 +6642,114 @@ public final class PinnaceSessionClient {
     }
   }
 
-  private func scheduleReconnect(reason: String, epoch: UInt64) {
+  private func startNetworkPathMonitor(epoch: UInt64) {
+    stopNetworkPathMonitor()
+    let monitor = NWPathMonitor()
+    monitor.pathUpdateHandler = { [weak self] path in
+      let signature = NetworkPathSignature(path: path)
+      Task { @MainActor [weak self] in
+        self?.handleObservedNetworkPathChange(signature, epoch: epoch)
+      }
+    }
+    networkPathMonitor = monitor
+    monitor.start(queue: networkPathQueue)
+  }
+
+  private func stopNetworkPathMonitor() {
+    networkPathDebounceTask?.cancel()
+    networkPathDebounceTask = nil
+    networkPathMonitor?.cancel()
+    networkPathMonitor = nil
+    boundNetworkPathSignature = nil
+    lastObservedNetworkPathSignature = nil
+  }
+
+  internal func setBaselineNetworkPathForTesting(_ signature: NetworkPathSignature) {
+    networkPathDebounceTask?.cancel()
+    networkPathDebounceTask = nil
+    networkPathMonitor?.cancel()
+    networkPathMonitor = nil
+    boundNetworkPathSignature = signature
+    lastObservedNetworkPathSignature = signature
+  }
+
+  internal func handleObservedNetworkPathChangeForTesting(
+    _ signature: NetworkPathSignature,
+    immediate: Bool = true
+  ) {
+    let epoch = sessionEpoch
+    guard epoch > 0 else { return }
+    if immediate {
+      if boundNetworkPathSignature == nil {
+        boundNetworkPathSignature = signature
+        lastObservedNetworkPathSignature = signature
+        return
+      }
+      lastObservedNetworkPathSignature = signature
+      networkPathDebounceTask?.cancel()
+      networkPathDebounceTask = nil
+      handleDebouncedNetworkPathChange(signature, epoch: epoch)
+    } else {
+      handleObservedNetworkPathChange(signature, epoch: epoch)
+    }
+  }
+
+  private func handleObservedNetworkPathChange(_ signature: NetworkPathSignature, epoch: UInt64) {
+    guard epoch == sessionEpoch, sessionEpoch > 0 else { return }
+    if boundNetworkPathSignature == nil {
+      boundNetworkPathSignature = signature
+      lastObservedNetworkPathSignature = signature
+      return
+    }
+    lastObservedNetworkPathSignature = signature
+    networkPathDebounceTask?.cancel()
+    networkPathDebounceTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .milliseconds(250))
+      guard let self,
+            !Task.isCancelled,
+            self.sessionEpoch == epoch,
+            self.lastObservedNetworkPathSignature == signature
+      else { return }
+      self.networkPathDebounceTask = nil
+      self.handleDebouncedNetworkPathChange(signature, epoch: epoch)
+    }
+  }
+
+  private func handleDebouncedNetworkPathChange(_ signature: NetworkPathSignature, epoch: UInt64) {
+    guard epoch == sessionEpoch, signature != boundNetworkPathSignature else { return }
+    boundNetworkPathSignature = signature
+    sessionLog.notice(
+      "[net] path changed satisfied=\(signature.isSatisfied) ifaces=\(signature.interfaceTypes.joined(separator: ","), privacy: .public)"
+    )
+
+    guard wasAdmitted,
+          autoReconnect,
+          !pendingEndpoints.isEmpty || canRemoteDial(expectedHostKey: activeHostKey)
+    else { return }
+
+    switch state {
+    case .reconnecting:
+      if signature.isSatisfied {
+        reconnectAttempt = 0
+        triggerImmediateRecoveryProbe()
+      }
+    case .streaming, .reconfiguring, .startingSession:
+      tearDownConnectionOnly(preservingReconnectBridge: true)
+      reconnectAttempt = 0
+      if signature.isSatisfied {
+        scheduleReconnect(reason: "网络已切换，正在重新连接…", epoch: epoch, immediate: true)
+      } else {
+        scheduleReconnect(reason: "网络已断开，正在等待恢复…", epoch: epoch, immediate: false)
+      }
+    case .idle, .connecting, .awaitingCodeEntry, .verifyingCode, .awaitingPassword, .verifyingPassword, .failed:
+      if isAutoReconnecting && signature.isSatisfied {
+        reconnectAttempt = 0
+        triggerImmediateRecoveryProbe()
+      }
+    }
+  }
+
+  private func scheduleReconnect(reason: String, epoch: UInt64, immediate: Bool = false) {
     hostSelfRestartFallbackTask?.cancel()
     hostSelfRestartFallbackTask = nil
     let rebootWindowEnabled = activeTrustedHost?.isAutoReconnectAfterRebootEnabled ?? true
@@ -6580,9 +6774,11 @@ public final class PinnaceSessionClient {
 
     reconnectAttempt += 1
     let attempt = reconnectAttempt
-    let delaySeconds = awaitingHostSelfRestartReconnect
-      ? RebootRecoveryPolicy.hostSelfRestartDelaySeconds(forAttempt: attempt)
-      : RebootRecoveryPolicy.delaySeconds(forAttempt: attempt)
+    let delaySeconds: TimeInterval = immediate
+      ? 0
+      : (awaitingHostSelfRestartReconnect
+        ? RebootRecoveryPolicy.hostSelfRestartDelaySeconds(forAttempt: attempt)
+        : RebootRecoveryPolicy.delaySeconds(forAttempt: attempt))
     recoveryState.recordAttempt(attempt, reason: reason, nextDelaySeconds: delaySeconds)
     isAutoReconnecting = true
     reconnectDialTarget = nil
@@ -6594,7 +6790,9 @@ public final class PinnaceSessionClient {
     dialGeneration &+= 1
     let dialGen = dialGeneration
     reconnectTask = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(delaySeconds))
+      if delaySeconds > 0 {
+        try? await Task.sleep(for: .seconds(delaySeconds))
+      }
       guard let self,
             !Task.isCancelled,
             self.sessionEpoch == epoch,
@@ -6902,17 +7100,48 @@ public final class PinnaceSessionClient {
   private func scheduleInitialKeyframeFallback(epoch: UInt64) {
     initialKeyframeTask?.cancel()
     initialKeyframeTask = Task { @MainActor [weak self] in
-      try? await Task.sleep(for: .milliseconds(1_200))
-      guard let self, !Task.isCancelled, self.sessionEpoch == epoch, self.isActiveStreamingSession else { return }
-      self.initialKeyframeTask = nil
-      if self.receivedVideoFrames == 0 {
-        sessionLog.notice("No video packet after 1200ms from sessionReady; requesting keyframe")
+      try? await Task.sleep(for: .milliseconds(800))
+      guard let self,
+            !Task.isCancelled,
+            self.sessionEpoch == epoch,
+            self.isActiveStreamingSession
+      else { return }
+      if self.receivedVideoFrames == 0 || !self.hasRenderedFirstSampleInCurrentConnection {
+        sessionLog.notice("Watchdog stage 1 (800ms): requesting keyframe")
         self.requestKeyframe()
+      }
+
+      try? await Task.sleep(for: .milliseconds(1_400))
+      guard !Task.isCancelled,
+            self.sessionEpoch == epoch,
+            self.isActiveStreamingSession
+      else { return }
+      if !self.hasRenderedFirstSampleInCurrentConnection {
+        sessionLog.notice("Watchdog stage 2 (2200ms): recovering video pipeline and requesting keyframe")
+        self.onRecoverVideoPipeline?()
+        self.requestKeyframe()
+      }
+
+      try? await Task.sleep(for: .milliseconds(2_600))
+      guard !Task.isCancelled,
+            self.sessionEpoch == epoch,
+            self.isActiveStreamingSession
+      else { return }
+      self.initialKeyframeTask = nil
+      if !self.hasRenderedFirstSampleInCurrentConnection,
+         self.receivedVideoFrames == 0,
+         self.isAppForegroundActive,
+         self.autoReconnect,
+         (!self.pendingEndpoints.isEmpty || self.canRemoteDial(expectedHostKey: self.activeHostKey))
+      {
+        sessionLog.notice("Watchdog stage 3 (4800ms): stalled stream with zero packets; forcing proactive reconnect")
+        self.tearDownConnectionOnly(preservingReconnectBridge: true)
+        self.scheduleReconnect(reason: "媒体流无响应，正在重新连接…", epoch: epoch, immediate: true)
       }
     }
   }
 
-  private func tearDownConnectionOnly() {
+  private func tearDownConnectionOnly(preservingReconnectBridge: Bool = true) {
     receiveTask?.cancel()
     receiveTask = nil
     inboundContinuation?.finish()
@@ -6992,6 +7221,7 @@ public final class PinnaceSessionClient {
       cont.resume(returning: .unavailable)
     }
     pendingRemoteClipboardImageInfo = nil
+    hasSubscribedWindowSettled = false
     hasSubscribedClipboard = false
     hasSubscribedClipboardImage = false
     hasSubscribedHostFiles = false
@@ -7021,6 +7251,17 @@ public final class PinnaceSessionClient {
     lastSentMaxBitrateBps = nil
     lastSentMaxFPS = nil
     lastSentEncodingScale = nil
+    receivedVideoFrames = 0
+    hasRenderedFirstSampleInCurrentConnection = false
+    decodedWindowFrameReady = false
+    if preservingReconnectBridge {
+      if let nextEpoch = onPrepareReconnect?(), nextEpoch > 0 {
+        minimumQualifyingVideoEpoch = max(minimumQualifyingVideoEpoch, nextEpoch)
+      }
+    } else {
+      minimumQualifyingVideoEpoch = 0
+      initialVideoFrameImage = nil
+    }
     iconRelayBatcher.reset()
     videoSinkBox.reset()
     videoClockBox.reset()

@@ -295,6 +295,96 @@ final class M5ConnectionTransitionTests: XCTestCase {
   }
 
   @MainActor
+  func testNetworkSwitchDebounceAndMidSessionFailureRetry() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("VeilNetSwitch-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let host = try await MockPinnaceHost(pairingCode: "482910", password: "secret123", videoCodec: .hevc)
+    await host.start()
+
+    let identity = try TransportIdentity.generate()
+    let store = TrustedHostStore(
+      service: "com.veil.client.test.netswitch.\(UUID().uuidString)",
+      fallbackDirectory: tempDir,
+      previewDirectory: tempDir.appendingPathComponent("previews")
+    )
+    let session = PinnaceSessionClient(identity: identity, trustedStore: store)
+
+    var prepareCalls = 0
+    var fakeEpoch: UInt64 = 1
+    session.onPrepareReconnect = {
+      prepareCalls += 1
+      fakeEpoch += 1
+      return fakeEpoch
+    }
+
+    let endpoint = HostEndpoint(host: "127.0.0.1", port: host.port)
+    session.connect(
+      to: [endpoint],
+      customName: "NetSwitch Mac",
+      expectedHostKey: nil,
+      viewportSize: DisplaySize(width: 393, height: 852)
+    )
+    try await waitUntil(timeout: 5) {
+      if case .awaitingCodeEntry = session.state { return true }
+      return false
+    }
+    session.submitPairingCode("482910")
+    try await waitUntil(timeout: 5) {
+      if case .awaitingPassword = session.state { return true }
+      return false
+    }
+    session.submitPassword("secret123")
+    try await waitUntil(timeout: 5) {
+      session.state == .streaming && !session.hasRenderedFirstSampleInCurrentConnection
+    }
+
+    // Set explicit baseline path so live simulator NWPathMonitor events don't race the test.
+    let wifi = NetworkPathSignature(isSatisfied: true, interfaceTypes: ["wifi"], interfaceNames: ["en0"], isExpensive: false, isConstrained: false)
+    let cell = NetworkPathSignature(isSatisfied: true, interfaceTypes: ["cellular"], interfaceNames: ["pdp_ip0"], isExpensive: true, isConstrained: false)
+    session.setBaselineNetworkPathForTesting(wifi)
+    session.handleObservedNetworkPathChangeForTesting(wifi, immediate: false)
+    try await Task.sleep(for: .milliseconds(300))
+    XCTAssertEqual(prepareCalls, 0)
+    XCTAssertEqual(session.state, .streaming)
+
+    // Brief flap cell -> wifi within 250ms debounce must settle back to bound wifi without reconnecting.
+    session.handleObservedNetworkPathChangeForTesting(cell, immediate: false)
+    try await Task.sleep(for: .milliseconds(80))
+    session.handleObservedNetworkPathChangeForTesting(wifi, immediate: false)
+    try await Task.sleep(for: .milliseconds(320))
+    XCTAssertEqual(prepareCalls, 0, "Flapping back to bound Wi-Fi within 250ms must not tear down session")
+
+    // Genuine Wi-Fi -> Cellular switchover triggers single proactive reconnect & recovers streaming.
+    let epochBeforeSwitch = session.reconnectRecoveryEpoch
+    session.handleObservedNetworkPathChangeForTesting(cell, immediate: false)
+    try await waitUntil(timeout: 5) {
+      prepareCalls >= 1 && session.reconnectRecoveryEpoch > epochBeforeSwitch && session.state == .streaming
+    }
+
+    // Stale videoEpoch < fakeEpoch must NOT mark hasRenderedFirstSampleInCurrentConnection.
+    session.notifyDecodedVideoFrameDimensions(CGSize(width: 320, height: 240), isKeyframe: true, videoEpoch: 1)
+    XCTAssertFalse(session.hasRenderedFirstSampleInCurrentConnection)
+    session.notifyDecodedVideoFrameDimensions(CGSize(width: 320, height: 240), isKeyframe: true, videoEpoch: fakeEpoch)
+    XCTAssertTrue(session.hasRenderedFirstSampleInCurrentConnection)
+
+    // Mid-session .failed must be recoverable in-place via retryFromMidSessionFailure().
+    session.handleControlResponseForTesting(.sessionFailed(message: "宿主暂时中断"))
+    if case .failed = session.state {
+      // expected
+    } else {
+      XCTFail("Expected .failed after sessionFailed")
+    }
+    session.retryFromMidSessionFailure()
+    try await waitUntil(timeout: 5) {
+      session.state == .streaming
+    }
+    session.disconnect()
+    await host.stop()
+  }
+
+  @MainActor
   private func waitUntil(timeout seconds: Double, condition: @escaping () -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(seconds)
     while ContinuousClock.now < deadline {

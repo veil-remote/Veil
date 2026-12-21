@@ -1,9 +1,11 @@
 package com.veil.android
 
 import com.veil.android.session.ConnectionState
+import com.veil.android.session.NetworkPathSignature
 import com.veil.android.session.SessionTransport
 import com.veil.android.session.TransportConnection
 import com.veil.android.session.VeilSessionClient
+import com.veil.android.video.HevcVideoDecoder
 import com.veil.protocol.AudioCodec
 import com.veil.protocol.AudioDeliveryMode
 import com.veil.protocol.AudioProfile
@@ -23,6 +25,7 @@ import com.veil.protocol.MenuBar
 import com.veil.protocol.Relay
 import com.veil.protocol.VeilExtensions
 import com.veil.protocol.VideoCodec
+import com.veil.protocol.VideoPacket
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -80,11 +83,40 @@ private class FakeConnection(
     fun pushBottle(text: String) {
         inbound.trySend(Frame(FfiChannel.BOTTLE, text.toByteArray(Charsets.UTF_8), 0u))
     }
+
+    fun pushVideo(keyframe: Boolean = true, seq: UInt = 1u) {
+        val packet = VideoPacket(
+            keyframe = keyframe,
+            sequence = seq,
+            sentAt = 1_000uL,
+            nalUnits = byteArrayOf(0, 0, 0, 2, 0x26, 0x01),
+        )
+        inbound.trySend(Frame(FfiChannel.VIDEO, packet.encode(), 100u))
+    }
 }
 
 private class FakeTransport(private val conn: FakeConnection) : SessionTransport {
     override suspend fun connect(identity: Identity, host: String, port: Int, hostKey: String?): TransportConnection = conn
     override suspend fun connectCached(identity: Identity, hostKey: String): TransportConnection = conn
+}
+
+private class QueueTransport(vararg connections: FakeConnection) : SessionTransport {
+    private val queue = ArrayDeque(connections.toList())
+    private var last: FakeConnection = connections.last()
+
+    @Synchronized
+    private fun nextConn(): FakeConnection {
+        if (queue.isNotEmpty()) {
+            last = queue.removeFirst()
+        }
+        return last
+    }
+
+    override suspend fun connect(identity: Identity, host: String, port: Int, hostKey: String?): TransportConnection =
+        nextConn()
+
+    override suspend fun connectCached(identity: Identity, hostKey: String): TransportConnection =
+        nextConn()
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -508,4 +540,205 @@ class VeilSessionClientTest {
             assertFalse(client.isFetchingLauncherThumbnails.value)
             client.disconnect()
         }
+
+    @Test
+    fun `debounced network switch triggers proactive reconnect once and closes stale transport`() =
+        runTest(StandardTestDispatcher()) {
+            val conn1 = FakeConnection(hostKey, carrier = Carrier.QUIC, pathKind = PathKind.LAN)
+            val conn2 = FakeConnection(hostKey, carrier = Carrier.QUIC, pathKind = PathKind.PUNCHED)
+            val client = VeilSessionClient(
+                transport = QueueTransport(conn1, conn2),
+                scope = backgroundScope,
+            )
+            var prepareCount = 0
+            client.onPrepareReconnect = { prepareCount++ }
+
+            client.connectToHost(
+                identity = Identity(NoHandle),
+                hostKey = hostKey,
+                addresses = listOf("192.168.1.10:5988"),
+                displaySize = DisplaySize(1080, 2400),
+            )
+            advanceTimeBy(100)
+            runCurrent()
+            conn1.pushControl(ControlResponse.Hello(HostInfo("Studio", HostPlatform.MACOS, HostFeature.baselineV1, null, null)))
+            conn1.pushControl(ControlResponse.SessionReady(DisplaySize(1080, 2400), VideoCodec.HEVC, AudioCodec.AAC_ELD))
+            runCurrent()
+            assertEquals(ConnectionState.Streaming, client.state.value.connectionState)
+
+            // Baseline network registration must NOT trigger reconnect
+            client.notifyNetworkPathChanged(NetworkPathSignature(isSatisfied = true, transportSignature = "wifi-home"))
+            advanceTimeBy(400)
+            runCurrent()
+            assertEquals(0, prepareCount)
+            assertFalse(conn1.closed)
+
+            // Rapid flap within debounce window collapses into a single switchover
+            client.notifyNetworkPathChanged(NetworkPathSignature(isSatisfied = true, transportSignature = "cell-1"))
+            advanceTimeBy(100)
+            runCurrent()
+            assertFalse(conn1.closed)
+            client.notifyNetworkPathChanged(NetworkPathSignature(isSatisfied = true, transportSignature = "cell-2"))
+            advanceTimeBy(200)
+            runCurrent()
+            assertFalse(conn1.closed)
+
+            // After 250ms debounce settles, stale socket closes and reconnect attaches conn2
+            advanceTimeBy(60)
+            runCurrent()
+            assertEquals(1, prepareCount)
+            assertTrue(conn1.closed)
+            assertEquals(1L, client.state.value.reconnectEpoch)
+
+            conn2.pushControl(ControlResponse.Hello(HostInfo("Studio", HostPlatform.MACOS, HostFeature.baselineV1, null, null)))
+            conn2.pushControl(ControlResponse.SessionReady(DisplaySize(1080, 2400), VideoCodec.HEVC, AudioCodec.AAC_ELD))
+            runCurrent()
+            assertEquals(ConnectionState.Streaming, client.state.value.connectionState)
+            client.disconnect()
+        }
+
+    @Test
+    fun `post-reconnect restores FULL_DESKTOP and multi-stage watchdog recovers silent video stream`() =
+        runTest(StandardTestDispatcher()) {
+            val conn1 = FakeConnection(hostKey)
+            val conn2 = FakeConnection(hostKey)
+            val conn3 = FakeConnection(hostKey)
+            val client = VeilSessionClient(
+                transport = QueueTransport(conn1, conn2, conn3),
+                scope = backgroundScope,
+            )
+            var recoverPipelineCount = 0
+            client.onRecoverVideoPipeline = { recoverPipelineCount++ }
+
+            client.connectToHost(
+                identity = Identity(NoHandle),
+                hostKey = hostKey,
+                addresses = listOf("192.168.1.10:5988"),
+                displaySize = DisplaySize(1080, 2400),
+                preferredDesktopMode = DesktopMode.FULL_DESKTOP,
+            )
+            advanceTimeBy(100)
+            runCurrent()
+            conn1.pushControl(ControlResponse.Hello(HostInfo("Studio", HostPlatform.MACOS, HostFeature.baselineV1, null, null)))
+            conn1.pushBottle(VeilExtensions.encodeExtensionBottle(listOf(HostFeature.FULL_DESKTOP)))
+            conn1.pushControl(ControlResponse.SessionReady(DisplaySize(1080, 2400), VideoCodec.HEVC, AudioCodec.AAC_ELD))
+            runCurrent()
+            conn1.pushControl(ControlResponse.DesktopModeChanged(DesktopMode.FULL_DESKTOP, DisplaySize(1152, 748)))
+            runCurrent()
+            assertEquals(DesktopMode.FULL_DESKTOP, client.state.value.activeDesktopMode)
+
+            // Switch network immediately -> reconnects to conn2
+            client.notifyNetworkPathChanged(NetworkPathSignature(true, "wifi"), immediate = true)
+            client.notifyNetworkPathChanged(NetworkPathSignature(true, "cell"), immediate = true)
+            runCurrent()
+            assertEquals(1L, client.state.value.reconnectEpoch)
+
+            conn2.pushControl(ControlResponse.Hello(HostInfo("Studio", HostPlatform.MACOS, HostFeature.baselineV1, null, null)))
+            conn2.pushBottle(VeilExtensions.encodeExtensionBottle(listOf(HostFeature.FULL_DESKTOP)))
+            conn2.pushControl(ControlResponse.SessionReady(DisplaySize(1080, 2400), VideoCodec.HEVC, AudioCodec.AAC_ELD))
+            runCurrent()
+
+            // Reconnect MUST re-emit SetDesktopMode(FULL_DESKTOP) on conn2
+            val restoredDesktopReqs = conn2.sentFrames
+                .filter { it.channel == FfiChannel.CONTROL }
+                .map { ControlRequest.decode(it.payload) }
+                .filterIsInstance<ControlRequest.SetDesktopMode>()
+            assertTrue(restoredDesktopReqs.any { it.mode == DesktopMode.FULL_DESKTOP })
+
+            val initialKeyframes = conn2.sentFrames.count {
+                it.channel == FfiChannel.CONTROL && ControlRequest.decode(it.payload) is ControlRequest.RequestKeyframe
+            }
+            assertEquals(1, initialKeyframes)
+
+            // Stage 1 (800ms): requests another keyframe when no video arrives
+            advanceTimeBy(VeilSessionClient.WATCHDOG_KEYFRAME_DELAY_MS + 10L)
+            runCurrent()
+            val afterStage1 = conn2.sentFrames.count {
+                it.channel == FfiChannel.CONTROL && ControlRequest.decode(it.payload) is ControlRequest.RequestKeyframe
+            }
+            assertEquals(2, afterStage1)
+            assertEquals(0, recoverPipelineCount)
+
+            // Stage 2 (2200ms): recovers video pipeline & requests keyframe
+            advanceTimeBy(VeilSessionClient.WATCHDOG_PIPELINE_RECOVER_DELAY_MS - VeilSessionClient.WATCHDOG_KEYFRAME_DELAY_MS)
+            runCurrent()
+            assertEquals(1, recoverPipelineCount)
+            val afterStage2 = conn2.sentFrames.count {
+                it.channel == FfiChannel.CONTROL && ControlRequest.decode(it.payload) is ControlRequest.RequestKeyframe
+            }
+            assertEquals(3, afterStage2)
+
+            // Stage 3 (4800ms): zero frames -> tears down conn2 and dials conn3
+            advanceTimeBy(VeilSessionClient.WATCHDOG_RECONNECT_DELAY_MS - VeilSessionClient.WATCHDOG_PIPELINE_RECOVER_DELAY_MS)
+            runCurrent()
+            assertTrue(conn2.closed)
+            assertEquals(2L, client.state.value.reconnectEpoch)
+
+            // Video + rendered notification on conn3 stops watchdog cleanly
+            conn3.pushControl(ControlResponse.Hello(HostInfo("Studio", HostPlatform.MACOS, HostFeature.baselineV1, null, null)))
+            conn3.pushControl(ControlResponse.SessionReady(DisplaySize(1080, 2400), VideoCodec.HEVC, AudioCodec.AAC_ELD))
+            runCurrent()
+            conn3.pushVideo(keyframe = true, seq = 1u)
+            runCurrent()
+            client.noteVideoFrameRenderedInConnection()
+            advanceTimeBy(VeilSessionClient.WATCHDOG_RECONNECT_DELAY_MS + 500L)
+            runCurrent()
+            assertFalse(conn3.closed)
+            assertEquals(ConnectionState.Streaming, client.state.value.connectionState)
+            client.disconnect()
+        }
+
+    @Test
+    fun `mid-session Failed state stays recoverable via retryFromMidSessionFailure and triggerImmediateReconnect`() =
+        runTest(StandardTestDispatcher()) {
+            val conn1 = FakeConnection(hostKey)
+            val conn2 = FakeConnection(hostKey)
+            val client = VeilSessionClient(
+                transport = QueueTransport(conn1, conn2),
+                scope = backgroundScope,
+            )
+
+            client.connectToHost(
+                identity = Identity(NoHandle),
+                hostKey = hostKey,
+                addresses = listOf("192.168.1.10:5988"),
+                displaySize = DisplaySize(1080, 2400),
+            )
+            advanceTimeBy(100)
+            runCurrent()
+            conn1.pushControl(ControlResponse.Hello(HostInfo("Studio", HostPlatform.MACOS, HostFeature.baselineV1, null, null)))
+            conn1.pushControl(ControlResponse.SessionReady(DisplaySize(1080, 2400), VideoCodec.HEVC, AudioCodec.AAC_ELD))
+            runCurrent()
+
+            conn1.pushControl(ControlResponse.SessionFailed("主机短暂中断"))
+            runCurrent()
+            assertEquals(ConnectionState.Failed("主机短暂中断"), client.state.value.connectionState)
+
+            // Explicit retry from mid-session Failed card re-enables autoReconnect and dials conn2 immediately
+            client.triggerImmediateReconnect()
+            runCurrent()
+            assertEquals(1L, client.state.value.reconnectEpoch)
+            conn2.pushControl(ControlResponse.Hello(HostInfo("Studio", HostPlatform.MACOS, HostFeature.baselineV1, null, null)))
+            conn2.pushControl(ControlResponse.SessionReady(DisplaySize(1080, 2400), VideoCodec.HEVC, AudioCodec.AAC_ELD))
+            runCurrent()
+            assertEquals(ConnectionState.Streaming, client.state.value.connectionState)
+            client.disconnect()
+        }
+
+    @Test
+    fun `HevcVideoDecoder isolates qualifying connection epoch across reconnect`() {
+        var keyframeRequests = 0
+        val decoder = HevcVideoDecoder(onRequestKeyframe = { keyframeRequests++ })
+        assertFalse(decoder.hasRenderedFrameInConnection.value)
+        assertTrue(HevcVideoDecoder.shouldMarkConnectionFrameRendered(currentEpoch = 2L, codecEpoch = 2L, qualifyingEpoch = 2L))
+        assertFalse(HevcVideoDecoder.shouldMarkConnectionFrameRendered(currentEpoch = 3L, codecEpoch = 2L, qualifyingEpoch = 3L))
+        assertFalse(HevcVideoDecoder.shouldMarkConnectionFrameRendered(currentEpoch = 2L, codecEpoch = 2L, qualifyingEpoch = 3L))
+
+        decoder.resetForReconnect()
+        assertFalse(decoder.hasRenderedFrameInConnection.value)
+        decoder.recoverPipelineAfterReconnect()
+        assertFalse(decoder.hasRenderedFrameInConnection.value)
+        assertEquals(1, keyframeRequests)
+        decoder.release()
+    }
 }

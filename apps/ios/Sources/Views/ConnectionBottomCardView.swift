@@ -1397,151 +1397,572 @@ public struct VeilActionBottomCardContent: View {
   }
 }
 
-/// Bottom-card presentation for mid-session transport interruption & auto-reconnect progress.
-public struct ReconnectingBottomCardContent: View {
-  public let attempt: Int
-  public let reason: String
-  public let recovery: HostRecoveryState
-  public let canWakeHost: Bool
-  public let isSendingWake: Bool
-  public let wakeFeedback: String?
+/// Shared `16:10` preview thumbnail used identically by host list cards, initial connecting card,
+/// and mid-session reconnecting / failure bottom cards.
+public struct VeilConnectionPreviewThumbnail: View {
+  public enum FallbackBadge: Equatable, Sendable {
+    case locked
+    case online
+    case offline
+    case unconfirmed
+    case reconnecting
+    case failed
+  }
+
+  public let previewImage: UIImage?
+  public let badge: FallbackBadge
   public let isDark: Bool
-  public let isCompactLandscape: Bool
-  public let onRetryNow: () -> Void
-  public let onWake: () -> Void
-  public let onDisconnect: () -> Void
 
   public init(
-    attempt: Int,
-    reason: String,
-    recovery: HostRecoveryState,
-    canWakeHost: Bool,
-    isSendingWake: Bool,
-    wakeFeedback: String?,
-    isDark: Bool,
-    isCompactLandscape: Bool,
-    onRetryNow: @escaping () -> Void,
-    onWake: @escaping () -> Void,
-    onDisconnect: @escaping () -> Void
+    previewImage: UIImage?,
+    badge: FallbackBadge = .unconfirmed,
+    isDark: Bool
   ) {
-    self.attempt = attempt
-    self.reason = reason
-    self.recovery = recovery
-    self.canWakeHost = canWakeHost
-    self.isSendingWake = isSendingWake
-    self.wakeFeedback = wakeFeedback
+    self.previewImage = previewImage
+    self.badge = badge
     self.isDark = isDark
-    self.isCompactLandscape = isCompactLandscape
-    self.onRetryNow = onRetryNow
-    self.onWake = onWake
-    self.onDisconnect = onDisconnect
   }
 
   public var body: some View {
-    VStack(spacing: isCompactLandscape ? 12 : 14) {
-      HStack(spacing: 12) {
-        ZStack {
-          Circle()
-            .fill(VeilBottomCardPalette.pillFill(isDark: isDark))
-            .frame(width: isCompactLandscape ? 36 : 42, height: isCompactLandscape ? 36 : 42)
-          ProgressView()
-            .controlSize(.small)
-            .tint(isDark ? .white : .primary)
-        }
+    if let previewImage {
+      Image(uiImage: previewImage)
+        .resizable()
+        .scaledToFill()
+    } else {
+      ZStack {
+        LinearGradient(
+          colors: [
+            Color(red: 38 / 255, green: 42 / 255, blue: 52 / 255),
+            Color(red: 22 / 255, green: 24 / 255, blue: 32 / 255),
+          ],
+          startPoint: .topLeading,
+          endPoint: .bottomTrailing
+        )
 
-        VStack(alignment: .leading, spacing: 3) {
-          Text("连接中断，正在第 \(attempt) 次重连…")
-            .font(.system(size: isCompactLandscape ? 15.5 : 17, weight: .semibold))
-            .foregroundStyle(isDark ? Color.white : Color.primary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.88)
+        LinearGradient(
+          colors: [
+            Color.white.opacity(0.06),
+            Color.clear,
+          ],
+          startPoint: .topLeading,
+          endPoint: .bottomTrailing
+        )
 
-          if recovery.isActive {
-            TimelineView(.periodic(from: .now, by: 1.0)) { context in
-              let elapsedText = recovery.formattedElapsedAndWindow(at: context.date)
-              let probeText = recovery.isProbingNow
-                ? "正在探测…"
-                : "\(recovery.secondsUntilNextProbe(at: context.date)) 秒后重试"
-              Text("已持续 \(elapsedText) · \(probeText)")
-                .font(.system(size: 12).monospacedDigit())
-                .foregroundStyle(.secondary)
+        VStack(spacing: 5) {
+          Image(systemName: "desktopcomputer")
+            .font(.system(size: isDark ? 24 : 20, weight: .medium))
+            .foregroundStyle(Color.white.opacity(0.62))
+
+          switch badge {
+          case .locked:
+            HStack(spacing: 3) {
+              Image(systemName: "lock.fill")
+                .font(.system(size: 8.5, weight: .semibold))
+              Text("已锁屏")
+                .font(.system(size: 10.5, weight: .medium))
                 .lineLimit(1)
             }
-          } else if !reason.isEmpty {
-            Text(reason)
-              .font(.system(size: 12.5))
-              .foregroundStyle(.secondary)
-              .lineLimit(2)
+            .foregroundStyle(Color.white.opacity(0.68))
+          case .online:
+            HStack(spacing: 4) {
+              Circle()
+                .fill(VeilSurface.onlineGreen)
+                .frame(width: 5, height: 5)
+              Text("在线")
+                .font(.system(size: 10.5, weight: .medium))
+                .lineLimit(1)
+            }
+            .foregroundStyle(Color.white.opacity(0.68))
+          case .reconnecting:
+            HStack(spacing: 4) {
+              Circle()
+                .fill(Color.orange)
+                .frame(width: 5, height: 5)
+              Text("重连中")
+                .font(.system(size: 10.5, weight: .medium))
+                .lineLimit(1)
+            }
+            .foregroundStyle(Color.white.opacity(0.68))
+          case .failed:
+            HStack(spacing: 4) {
+              Circle()
+                .fill(VeilSurface.errorRed)
+                .frame(width: 5, height: 5)
+              Text("已中断")
+                .font(.system(size: 10.5, weight: .medium))
+                .lineLimit(1)
+            }
+            .foregroundStyle(Color.white.opacity(0.68))
+          case .offline, .unconfirmed:
+            HStack(spacing: 4) {
+              Circle()
+                .fill(Color.white.opacity(0.32))
+                .frame(width: 5, height: 5)
+              Text(badge == .offline ? "离线" : "未确认")
+                .font(.system(size: 10.5, weight: .medium))
+                .lineLimit(1)
+            }
+            .foregroundStyle(Color.white.opacity(0.48))
           }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 6)
+      }
+    }
+  }
+}
+
+/// Unified bottom-card content rendered inside `VeilBottomCardShell` across BOTH:
+/// 1) Initial connecting / failed bottom card in `HostListView`
+/// 2) Mid-session network-switch / reconnect / timeout-failed bottom card in `SessionContainerView`
+public struct ConnectionBottomCardContent: View {
+  public enum Mode {
+    case connecting(statusText: String, onCancel: () -> Void)
+    case hostListFailed(
+      message: String,
+      wakeHost: TrustedHost?,
+      wakeStore: TrustedHostStore,
+      onEditAddress: () -> Void,
+      onRetry: () -> Void,
+      onDismiss: () -> Void
+    )
+    case sessionReconnecting(
+      statusText: String,
+      reasonDetail: String,
+      recovery: HostRecoveryState,
+      canWakeHost: Bool,
+      isSendingWake: Bool,
+      wakeFeedback: String?,
+      onRetryNow: () -> Void,
+      onWake: () -> Void,
+      onDisconnect: () -> Void
+    )
+    case sessionFailed(
+      message: String,
+      canWakeHost: Bool,
+      isSendingWake: Bool,
+      wakeFeedback: String?,
+      onRetryNow: () -> Void,
+      onWake: () -> Void,
+      onDisconnect: () -> Void
+    )
+  }
+
+  public let hostName: String
+  public let previewImage: UIImage?
+  public let fallbackBadge: VeilConnectionPreviewThumbnail.FallbackBadge
+  public let routeText: String?
+  public let mode: Mode
+  public let isDark: Bool
+  public let isCompactLandscape: Bool
+  public let isZooming: Bool
+  public let heroThumbID: String?
+  public let heroTitleID: String?
+  public let heroNamespace: Namespace.ID?
+  public let morphNamespace: Namespace.ID?
+  public let thumbnailCoordinateSpaceName: String?
+  public let onThumbnailFrameChanged: ((CGRect) -> Void)?
+
+  public init(
+    hostName: String,
+    previewImage: UIImage?,
+    fallbackBadge: VeilConnectionPreviewThumbnail.FallbackBadge = .unconfirmed,
+    routeText: String?,
+    mode: Mode,
+    isDark: Bool,
+    isCompactLandscape: Bool,
+    isZooming: Bool = false,
+    heroThumbID: String? = nil,
+    heroTitleID: String? = nil,
+    heroNamespace: Namespace.ID? = nil,
+    morphNamespace: Namespace.ID? = nil,
+    thumbnailCoordinateSpaceName: String? = nil,
+    onThumbnailFrameChanged: ((CGRect) -> Void)? = nil
+  ) {
+    self.hostName = hostName
+    self.previewImage = previewImage
+    self.fallbackBadge = fallbackBadge
+    self.routeText = routeText
+    self.mode = mode
+    self.isDark = isDark
+    self.isCompactLandscape = isCompactLandscape
+    self.isZooming = isZooming
+    self.heroThumbID = heroThumbID
+    self.heroTitleID = heroTitleID
+    self.heroNamespace = heroNamespace
+    self.morphNamespace = morphNamespace
+    self.thumbnailCoordinateSpaceName = thumbnailCoordinateSpaceName
+    self.onThumbnailFrameChanged = onThumbnailFrameChanged
+  }
+
+  private var isFailureMode: Bool {
+    switch mode {
+    case .hostListFailed, .sessionFailed: true
+    case .connecting, .sessionReconnecting: false
+    }
+  }
+
+  public var body: some View {
+    let thumbW: CGFloat = isCompactLandscape ? 112 : 168
+    let thumbH: CGFloat = thumbW * (10.0 / 16.0)
+
+    ZStack(alignment: .topTrailing) {
+      VStack(spacing: 0) {
+        thumbnailBox(width: thumbW, height: thumbH)
+
+        if let routeText, !routeText.isEmpty {
+          Spacer().frame(height: isCompactLandscape ? 6 : 10)
+
+          Text(routeText)
+            .font(.system(size: isCompactLandscape ? 12 : 12.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .accessibilityIdentifier("bottomCardConnectionRoute")
+        }
+
+        Spacer().frame(height: isCompactLandscape ? 8 : 12)
+
+        titleView
+
+        Spacer().frame(height: isCompactLandscape ? 5 : 8)
+
+        statusAndActionsSection
+      }
+      .frame(maxWidth: .infinity)
+
+      if case .hostListFailed(_, _, _, _, _, let onDismiss) = mode {
+        Button(action: onDismiss) {
+          Image(systemName: "xmark")
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(.secondary)
+            .frame(width: 28, height: 28)
+            .background(VeilBottomCardPalette.pillFill(isDark: isDark), in: Circle())
+        }
+        .buttonStyle(.veilCompactIcon)
+        .offset(y: -6)
+        .accessibilityLabel("关闭")
+        .accessibilityIdentifier("dismissFailedCardButton")
+      }
+    }
+    .transition(.opacity)
+  }
+
+  @ViewBuilder
+  private func thumbnailBox(width: CGFloat, height: CGFloat) -> some View {
+    let base = Color.clear
+      .frame(width: width, height: height)
+      .overlay {
+        VeilConnectionPreviewThumbnail(
+          previewImage: previewImage,
+          badge: fallbackBadge,
+          isDark: isDark
+        )
+        .opacity(isFailureMode ? 0.72 : 1.0)
+      }
+      .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .stroke(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.75)
+      )
+      .shadow(color: Color.black.opacity(isDark ? 0.24 : 0.08), radius: 10, y: 4)
+      .opacity(isZooming ? 0 : 1)
+      .accessibilityIdentifier("connectionHeroThumbnail")
+
+    let geometryTracked = Group {
+      if let spaceName = thumbnailCoordinateSpaceName, let onThumbnailFrameChanged {
+        base.onGeometryChange(for: CGRect.self) { proxy in
+          proxy.frame(in: .named(spaceName))
+        } action: { rect in
+          if rect.width > 10, rect.height > 10 {
+            onThumbnailFrameChanged(rect)
+          }
+        }
+      } else {
+        base
+      }
+    }
+
+    if let heroThumbID, let heroNamespace {
+      geometryTracked.matchedGeometryEffect(id: heroThumbID, in: heroNamespace)
+    } else {
+      geometryTracked
+    }
+  }
+
+  @ViewBuilder
+  private var titleView: some View {
+    let base = Text(hostName)
+      .font(.system(size: isCompactLandscape ? 17 : 19, weight: .semibold))
+      .foregroundStyle(.primary)
+      .lineLimit(1)
+      .frame(height: isCompactLandscape ? 21 : 24)
+
+    if let heroTitleID, let heroNamespace {
+      base.matchedGeometryEffect(id: heroTitleID, in: heroNamespace, properties: .position)
+    } else {
+      base
+    }
+  }
+
+  @ViewBuilder
+  private var statusAndActionsSection: some View {
+    switch mode {
+    case .connecting(let statusText, let onCancel):
+      statusRow(text: statusText)
+        .modifier(OptionalMatchedGeometryModifier(id: "cardStatus", namespace: morphNamespace, properties: .position))
+        .accessibilityIdentifier("bottomCardConnectionStatus")
+
+      Spacer().frame(height: isCompactLandscape ? 12 : 20)
+
+      BottomCardCancelButton(
+        title: "取消",
+        isDark: isDark,
+        isCompact: isCompactLandscape,
+        action: onCancel
+      )
+      .modifier(OptionalMatchedGeometryModifier(id: "cardAction", namespace: morphNamespace))
+      .accessibilityIdentifier("cancelConnectionButton")
+
+    case .hostListFailed(let message, let wakeHost, let wakeStore, let onEditAddress, let onRetry, _):
+      errorRow(message: message)
+        .modifier(OptionalMatchedGeometryModifier(id: "cardStatus", namespace: morphNamespace, properties: .position))
+        .transition(.opacity)
+        .accessibilityIdentifier("bottomCardConnectionError")
+
+      Spacer().frame(height: isCompactLandscape ? 12 : 18)
+
+      VStack(spacing: isCompactLandscape ? 8 : 10) {
+        if let wakeHost, wakeHost.hasValidMACAddress {
+          BottomCardWakeAndReconnectButton(
+            host: wakeHost,
+            isDark: isDark,
+            isCompact: isCompactLandscape,
+            store: wakeStore,
+            onReconnect: onRetry
+          )
+        }
+
+        HStack(spacing: 10) {
+          Button(action: onEditAddress) {
+            Text("修改地址")
+              .font(.system(size: isCompactLandscape ? 14.5 : 15, weight: .semibold))
+              .foregroundStyle(.primary)
+              .frame(maxWidth: .infinity)
+              .frame(height: isCompactLandscape ? 40 : 48)
+              .background(VeilBottomCardPalette.pillFill(isDark: isDark), in: Capsule())
+          }
+          .buttonStyle(.veilControl)
+          .accessibilityIdentifier("editFailedAddressButton")
+
+          Button(action: onRetry) {
+            Text("重试")
+              .font(.system(size: isCompactLandscape ? 14.5 : 15, weight: .semibold))
+              .foregroundStyle(.white)
+              .frame(maxWidth: .infinity)
+              .frame(height: isCompactLandscape ? 40 : 48)
+              .background(Color.accentColor, in: Capsule())
+          }
+          .buttonStyle(.veilControl)
+          .accessibilityIdentifier("retryFailedConnectionButton")
+        }
+      }
+      .modifier(OptionalMatchedGeometryModifier(id: "cardAction", namespace: morphNamespace))
+      .transition(.opacity)
+
+    case .sessionReconnecting(
+      let statusText,
+      let reasonDetail,
+      let recovery,
+      let canWakeHost,
+      let isSendingWake,
+      let wakeFeedback,
+      let onRetryNow,
+      let onWake,
+      let onDisconnect
+    ):
+      VStack(spacing: 4) {
+        statusRow(text: statusText)
+          .accessibilityIdentifier("bottomCardConnectionStatus")
+
+        if recovery.isActive {
+          TimelineView(.periodic(from: .now, by: 1.0)) { context in
+            let elapsedText = recovery.formattedElapsedAndWindow(at: context.date)
+            let probeText = recovery.isProbingNow
+              ? "正在探测…"
+              : "\(recovery.secondsUntilNextProbe(at: context.date)) 秒后重试"
+            Text("已持续 \(elapsedText) · \(probeText)")
+              .font(.system(size: 12).monospacedDigit())
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+          }
+        } else if !reasonDetail.isEmpty {
+          Text(reasonDetail)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        }
+
+        if let wakeFeedback, !wakeFeedback.isEmpty {
+          Text(wakeFeedback)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        }
       }
 
-      if recovery.isActive && !reason.isEmpty {
-        Text(reason)
-          .font(.system(size: 12.5))
-          .foregroundStyle(.secondary)
-          .multilineTextAlignment(.leading)
-          .lineLimit(2)
-          .frame(maxWidth: .infinity, alignment: .leading)
+      Spacer().frame(height: isCompactLandscape ? 12 : 18)
+
+      sessionRecoveryActions(
+        primaryTitle: "立即重试",
+        canWakeHost: canWakeHost,
+        wakeButtonTitle: isSendingWake ? "正在发送唤醒包…" : "唤醒 Mac",
+        isSendingWake: isSendingWake,
+        onDisconnect: onDisconnect,
+        onWake: onWake,
+        onPrimary: onRetryNow
+      )
+
+    case .sessionFailed(
+      let message,
+      let canWakeHost,
+      let isSendingWake,
+      let wakeFeedback,
+      let onRetryNow,
+      let onWake,
+      let onDisconnect
+    ):
+      VStack(spacing: 4) {
+        errorRow(message: message)
+          .accessibilityIdentifier("bottomCardConnectionError")
+
+        if let wakeFeedback, !wakeFeedback.isEmpty {
+          Text(wakeFeedback)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        }
       }
 
-      if let wakeFeedback, !wakeFeedback.isEmpty {
-        Text(wakeFeedback)
-          .font(.system(size: 12))
-          .foregroundStyle(.secondary)
-          .multilineTextAlignment(.leading)
-          .lineLimit(2)
-          .frame(maxWidth: .infinity, alignment: .leading)
+      Spacer().frame(height: isCompactLandscape ? 12 : 18)
+
+      sessionRecoveryActions(
+        primaryTitle: "重试",
+        canWakeHost: canWakeHost,
+        wakeButtonTitle: isSendingWake ? "正在发送唤醒包…" : "唤醒并重连",
+        isSendingWake: isSendingWake,
+        onDisconnect: onDisconnect,
+        onWake: onWake,
+        onPrimary: onRetryNow
+      )
+    }
+  }
+
+  private func statusRow(text: String) -> some View {
+    HStack(spacing: 7) {
+      ProgressView()
+        .controlSize(.small)
+      Text(text)
+        .font(.system(size: 14, weight: .medium))
+        .foregroundStyle(.secondary)
+        .contentTransition(.opacity)
+    }
+    .frame(height: 20)
+    .clipped()
+    .animation(VeilMotion.control, value: text)
+  }
+
+  private func errorRow(message: String) -> some View {
+    HStack(alignment: .top, spacing: 6) {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .font(.system(size: 13))
+        .foregroundStyle(VeilSurface.errorRed)
+        .padding(.top, 2)
+      Text(message)
+        .font(.system(size: isCompactLandscape ? 13 : 13.5, weight: .medium))
+        .foregroundStyle(.primary.opacity(0.86))
+        .multilineTextAlignment(.center)
+        .lineLimit(2)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(.horizontal, 6)
+  }
+
+  private func sessionRecoveryActions(
+    primaryTitle: String,
+    canWakeHost: Bool,
+    wakeButtonTitle: String,
+    isSendingWake: Bool,
+    onDisconnect: @escaping () -> Void,
+    onWake: @escaping () -> Void,
+    onPrimary: @escaping () -> Void
+  ) -> some View {
+    VStack(spacing: isCompactLandscape ? 8 : 10) {
+      if canWakeHost {
+        Button(action: onWake) {
+          HStack(spacing: 7) {
+            if isSendingWake {
+              ProgressView()
+                .controlSize(.small)
+            } else {
+              Image(systemName: "power")
+                .font(.system(size: 14, weight: .semibold))
+            }
+            Text(wakeButtonTitle)
+              .font(.system(size: isCompactLandscape ? 14.5 : 15, weight: .semibold))
+              .lineLimit(1)
+              .minimumScaleFactor(0.85)
+          }
+          .foregroundStyle(Color.accentColor)
+          .frame(maxWidth: .infinity)
+          .frame(height: isCompactLandscape ? 38 : 46)
+          .background(VeilBottomCardPalette.pillFill(isDark: isDark), in: Capsule())
+        }
+        .buttonStyle(.veilControl)
+        .disabled(isSendingWake)
+        .accessibilityIdentifier("reconnectWakeButton")
       }
 
       HStack(spacing: 10) {
         Button(action: onDisconnect) {
           Text("断开")
-            .font(.system(size: isCompactLandscape ? 14 : 15, weight: .semibold))
+            .font(.system(size: isCompactLandscape ? 14.5 : 15, weight: .semibold))
             .foregroundStyle(VeilSurface.errorRed)
             .frame(maxWidth: .infinity)
-            .frame(height: isCompactLandscape ? 38 : 44)
-            .background(VeilSurface.errorRed.opacity(isDark ? 0.22 : 0.12), in: Capsule())
+            .frame(height: isCompactLandscape ? 40 : 48)
+            .background(VeilBottomCardPalette.pillFill(isDark: isDark), in: Capsule())
         }
         .buttonStyle(.veilControl)
         .accessibilityIdentifier("reconnectDisconnectButton")
 
-        if canWakeHost {
-          Button(action: onWake) {
-            HStack(spacing: 5) {
-              if isSendingWake {
-                ProgressView()
-                  .controlSize(.mini)
-                  .tint(isDark ? .white : .primary)
-              }
-              Text("唤醒 Mac")
-                .font(.system(size: isCompactLandscape ? 14 : 15, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-            }
-            .foregroundStyle(isDark ? Color.white : Color.primary)
-            .frame(maxWidth: .infinity)
-            .frame(height: isCompactLandscape ? 38 : 44)
-            .background(VeilBottomCardPalette.pillFill(isDark: isDark), in: Capsule())
-          }
-          .buttonStyle(.veilControl)
-          .disabled(isSendingWake)
-          .accessibilityIdentifier("reconnectWakeButton")
-        }
-
-        Button(action: onRetryNow) {
-          Text("立即重试")
-            .font(.system(size: isCompactLandscape ? 14 : 15, weight: .semibold))
+        Button(action: onPrimary) {
+          Text(primaryTitle)
+            .font(.system(size: isCompactLandscape ? 14.5 : 15, weight: .semibold))
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
-            .frame(height: isCompactLandscape ? 38 : 44)
+            .frame(height: isCompactLandscape ? 40 : 48)
             .background(Color.accentColor, in: Capsule())
         }
         .buttonStyle(.veilControl)
         .accessibilityIdentifier("reconnectRetryNowButton")
       }
     }
-    .frame(maxWidth: .infinity)
+  }
+}
+
+private struct OptionalMatchedGeometryModifier: ViewModifier {
+  let id: String
+  let namespace: Namespace.ID?
+  var properties: MatchedGeometryProperties = .frame
+
+  @ViewBuilder
+  func body(content: Content) -> some View {
+    if let namespace {
+      content.matchedGeometryEffect(id: id, in: namespace, properties: properties)
+    } else {
+      content
+    }
   }
 }

@@ -3,6 +3,13 @@ package com.veil.android
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.Surface
 import androidx.biometric.BiometricPrompt
@@ -19,6 +26,7 @@ import com.veil.android.network.WakeOnLANService
 import com.veil.android.network.WakeResult
 import com.veil.android.session.ClipboardSyncMonitor
 import com.veil.android.session.ForcedRouteMode
+import com.veil.android.session.NetworkPathSignature
 import com.veil.android.session.VeilSessionClient
 import com.veil.android.storage.AppSettingsStore
 import com.veil.android.storage.AudioQualityPreference
@@ -116,6 +124,9 @@ class VeilAppController(private val appContext: Context) {
     private val _disconnectFrozenFrame = MutableStateFlow<Bitmap?>(null)
     val disconnectFrozenFrame: StateFlow<Bitmap?> = _disconnectFrozenFrame.asStateFlow()
 
+    private val _reconnectBridgeFrame = MutableStateFlow<Bitmap?>(null)
+    val reconnectBridgeFrame: StateFlow<Bitmap?> = _reconnectBridgeFrame.asStateFlow()
+
     @Volatile var captureDisconnectFrame: (() -> Bitmap?)? = null
     @Volatile private var pendingExplicitWindowSwitchAtMs: Long = 0L
     @Volatile private var lastSwitchRefreshAtMs: Long = 0L
@@ -125,8 +136,11 @@ class VeilAppController(private val appContext: Context) {
     private var inForeground: Boolean = false
     private var preferredViewportDisplaySize: DisplaySize? = null
     private var lastSentResizeSize: DisplaySize? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     val hasRenderedFirstFrame: StateFlow<Boolean> get() = videoDecoder.hasRenderedFirstFrame
+    val hasRenderedFrameInConnection: StateFlow<Boolean> get() = videoDecoder.hasRenderedFrameInConnection
 
     var savePasswordConsent: Boolean = passwordStore.canUseBiometricAuth()
     var initialFullScreenLibrary: Boolean = false
@@ -137,13 +151,17 @@ class VeilAppController(private val appContext: Context) {
         hasCachedThumbnailProvider = { hostKey, windowId -> assetCache.hasCachedThumbnail(hostKey, windowId) },
     )
 
-    val videoDecoder = HevcVideoDecoder(
+    val videoDecoder: HevcVideoDecoder = HevcVideoDecoder(
         onRequestKeyframe = { session.requestKeyframe() },
         onOutputDimensionsChanged = { w, h ->
             _videoDimensions.value = w to h
             maskMachine.noteDisplayEvent(DisplaySize(w, h))
         },
         onFrameRendered = { w, h, frameSeq ->
+            session.noteVideoFrameRenderedInConnection()
+            if (_reconnectBridgeFrame.value != null && videoDecoder.hasRenderedFrameInConnection.value) {
+                _reconnectBridgeFrame.value = null
+            }
             maskMachine.noteDecodedFrame(w, h, frameSeq = frameSeq)
             pollMaskState()
         },
@@ -168,6 +186,15 @@ class VeilAppController(private val appContext: Context) {
     init {
         wireCallbacks()
         observeSettingsSync()
+        scope.launch {
+            videoDecoder.hasRenderedFrameInConnection.collect { rendered ->
+                if (rendered) {
+                    session.noteVideoFrameRenderedInConnection()
+                    _reconnectBridgeFrame.value = null
+                }
+            }
+        }
+        registerNetworkPathMonitor()
         tailnetService.resumeIfPersisted()
         discovery.startDiscovery()
     }
@@ -334,9 +361,17 @@ class VeilAppController(private val appContext: Context) {
                 }
             }
         }
+        session.onPrepareReconnect = {
+            captureReconnectBridgeIfNeeded()
+            videoDecoder.resetForReconnect()
+        }
+        session.onRecoverVideoPipeline = {
+            videoDecoder.recoverPipelineAfterReconnect()
+        }
         session.onSessionDisconnected = {
             audioPlayer.stop()
             videoDecoder.resetForNewSession()
+            _reconnectBridgeFrame.value = null
             shortcutExecutor.releaseAllModifiers()
             maskMachine.reset()
             _maskVisible.value = false
@@ -460,6 +495,7 @@ class VeilAppController(private val appContext: Context) {
         _activeConnectingHost.value = host
         _lastSessionHostKey.value = host.hostKey.trim().lowercase()
         _disconnectFrozenFrame.value = null
+        _reconnectBridgeFrame.value = null
         assetCache.resetThumbStats()
         scope.launch(Dispatchers.IO) {
             assetCache.preloadHostAssets(host.hostKey)
@@ -564,6 +600,7 @@ class VeilAppController(private val appContext: Context) {
     fun disconnectSession(frozenFrame: Bitmap? = null) {
         val frame = frozenFrame ?: runCatching { captureDisconnectFrame?.invoke() }.getOrNull()
         _disconnectFrozenFrame.value = frame
+        _reconnectBridgeFrame.value = null
         val previewHostKey = (session.state.value.hostKey ?: _lastSessionHostKey.value)?.trim()?.lowercase()
         if (frame != null && !previewHostKey.isNullOrEmpty()) {
             scope.launch(Dispatchers.IO) {
@@ -964,7 +1001,94 @@ class VeilAppController(private val appContext: Context) {
         }
     }
 
+    private fun captureReconnectBridgeIfNeeded() {
+        if (_reconnectBridgeFrame.value != null) return
+        val capture = {
+            if (_reconnectBridgeFrame.value == null) {
+                runCatching { captureDisconnectFrame?.invoke() }.getOrNull()?.let { snap ->
+                    _reconnectBridgeFrame.value = snap
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            capture()
+        } else {
+            Handler(Looper.getMainLooper()).post { capture() }
+        }
+    }
+
+    private fun buildNetworkPathSignature(cm: ConnectivityManager, network: Network?, caps: NetworkCapabilities?): NetworkPathSignature {
+        val resolvedCaps = caps ?: network?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
+        val activeCaps = resolvedCaps ?: cm.activeNetwork?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
+        if (activeCaps == null) {
+            return NetworkPathSignature(isSatisfied = false, transportSignature = "none")
+        }
+        val hasInternet = activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val transports = ArrayList<String>(4).apply {
+            if (activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) add("wifi")
+            if (activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) add("cell")
+            if (activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) add("eth")
+            if (activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) add("vpn")
+        }
+        val validated = activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        val netHandle = network?.networkHandle ?: cm.activeNetwork?.networkHandle ?: 0L
+        val sig = "${transports.joinToString("+").ifEmpty { "other" }}:v=${if (validated) 1 else 0}:h=$netHandle"
+        return NetworkPathSignature(isSatisfied = hasInternet, transportSignature = sig)
+    }
+
+    private fun registerNetworkPathMonitor() {
+        runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            connectivityManager = cm
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    session.notifyNetworkPathChanged(buildNetworkPathSignature(cm, network, null))
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    session.notifyNetworkPathChanged(buildNetworkPathSignature(cm, network, networkCapabilities))
+                }
+
+                override fun onLost(network: Network) {
+                    val active = cm.activeNetwork
+                    if (active != null && active != network) {
+                        session.notifyNetworkPathChanged(buildNetworkPathSignature(cm, active, null))
+                    } else {
+                        session.notifyNetworkPathChanged(
+                            NetworkPathSignature(isSatisfied = false, transportSignature = "none"),
+                        )
+                    }
+                }
+
+                override fun onUnavailable() {
+                    session.notifyNetworkPathChanged(
+                        NetworkPathSignature(isSatisfied = false, transportSignature = "none"),
+                    )
+                }
+            }
+            networkCallback = callback
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(callback)
+            } else {
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(req, callback)
+            }
+        }.onFailure {
+            Log.w(TAG, "registerNetworkPathMonitor failed: ${it.message}")
+        }
+    }
+
+    private fun unregisterNetworkPathMonitor() {
+        val cm = connectivityManager ?: return
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching { cm.unregisterNetworkCallback(cb) }
+    }
+
     fun release() {
+        unregisterNetworkPathMonitor()
         stopHostReachabilityLoop()
         discovery.stopDiscovery()
         clipboardMonitor.release()
@@ -978,6 +1102,7 @@ class VeilAppController(private val appContext: Context) {
     }
 
     companion object {
+        private const val TAG = "VeilAppController"
         private const val FLICKER_TAG = "VeilFlicker"
         private const val THUMBS_TAG = "VeilThumbs"
         private const val EXPLICIT_SWITCH_WINDOW_MS = 2_500L

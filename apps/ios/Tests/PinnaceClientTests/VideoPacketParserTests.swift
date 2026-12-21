@@ -80,4 +80,36 @@ final class VideoPacketParserTests: XCTestCase {
       return XCTFail("Expected .dropped on truncated NAL payload")
     }
   }
+
+  func testEmptyNalKeyframeDoesNotClearWaitingForKeyframeAndResetRequiresFreshIDR() throws {
+    let encoder = try TestVideoEncoder(codec: .hevc, width: 320, height: 240)
+    let parser = VideoPacketParser()
+
+    // Empty-NAL keyframe before formatDescription returns .needsKeyframe without clearing waitingForKeyframe.
+    let emptyKeyframe = VideoPacket(keyframe: true, sequence: 0, sentAt: 1, nalUnits: Data())
+    guard case .needsKeyframe = parser.parse(emptyKeyframe, codec: .hevc) else {
+      return XCTFail("Expected .needsKeyframe on empty keyframe packet without format description")
+    }
+
+    let keyframe = try encoder.encodeFrame(luma: 180, forceKeyframe: true)
+    let delta = try encoder.encodeFrame(luma: 140, forceKeyframe: false)
+    guard case .needsKeyframe = parser.parse(delta, codec: .hevc) else {
+      return XCTFail("Expected .needsKeyframe after empty keyframe")
+    }
+
+    guard case .sample = parser.parse(keyframe, codec: .hevc) else {
+      return XCTFail("Expected .sample for valid HEVC keyframe")
+    }
+
+    // After formatDescription is established, empty-NAL packet is dropped cleanly.
+    guard case .dropped = parser.parse(emptyKeyframe, codec: .hevc) else {
+      return XCTFail("Expected .dropped on empty keyframe once formatDescription exists")
+    }
+
+    // Reconnect reset must enforce fresh IDR gating before any delta sample is emitted.
+    parser.reset(waitForKeyframe: true)
+    guard case .needsKeyframe = parser.parse(delta, codec: .hevc) else {
+      return XCTFail("Expected .needsKeyframe after parser.reset(waitForKeyframe: true)")
+    }
+  }
 }

@@ -50,9 +50,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DesktopMac
-import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -109,6 +106,7 @@ import com.veil.android.ui.components.VeilBottomCardOverlay
 import com.veil.android.ui.components.VeilPressStyle
 import com.veil.android.ui.components.rememberCachedImageBitmap
 import com.veil.android.ui.components.veilClickable
+import com.veil.android.ui.hosts.UnifiedConnectionBottomCardContent
 import com.veil.android.ui.library.LandscapeAppLibraryDrawer
 import com.veil.android.ui.library.PortraitAppLibraryDrawer
 import com.veil.android.ui.library.PortraitDrawerDetent
@@ -164,9 +162,11 @@ private enum class ActivePopover {
 fun SessionScreen(
     hostName: String,
     sessionHostKey: String? = null,
+    routeCaption: String = "",
     hasHostMacAddress: Boolean = false,
     effectiveInputMode: InputMode? = null,
     disconnectFrozenFrame: Bitmap? = null,
+    reconnectBridgeFrame: Bitmap? = null,
     initialHostPreview: Bitmap? = null,
     sessionState: SessionUiState,
     settings: AppSettings,
@@ -183,6 +183,7 @@ fun SessionScreen(
     videoHeight: Int,
     maskVisible: Boolean,
     hasRenderedFirstFrame: Boolean = true,
+    hasRenderedFrameInConnection: Boolean = true,
     isActiveSession: Boolean = true,
     initialFullScreenLibrary: Boolean,
     trackpadEngine: TrackpadGestureEngine,
@@ -1015,6 +1016,25 @@ fun SessionScreen(
                             },
                         )
                     }
+                    val bridgeFrame = reconnectBridgeFrame ?: if (!hasRenderedFrameInConnection && showReconnectingCard) {
+                        initialHostPreview
+                    } else null
+                    if (bridgeFrame != null) {
+                        val bridgeBitmap = remember(bridgeFrame) { bridgeFrame.asImageBitmap() }
+                        Image(
+                            bitmap = bridgeBitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = surfaceModifier.graphicsLayer {
+                                if (localViewportZoomEnabled) {
+                                    scaleX = viewportZoom.scale
+                                    scaleY = viewportZoom.scale
+                                    translationX = viewportZoom.panX
+                                    translationY = viewportZoom.panY
+                                }
+                            },
+                        )
+                    }
                 }
                 }
 
@@ -1147,7 +1167,7 @@ fun SessionScreen(
             )
 
             // 5) First-frame loading veil & Anti-flicker Resize/Window-Switch Mask (pure spring!)
-            val showFirstFrameVeil = isActiveSession && !hasRenderedFirstFrame && !drawerOpen
+            val showFirstFrameVeil = isActiveSession && !hasRenderedFirstFrame && !drawerOpen && reconnectBridgeFrame == null && !showReconnectingCard
             val allowMask = (isActiveSession && maskVisible && !isDraggingDrawer && !isDraggingLandscapeDrawer && !drawerOpen && System.currentTimeMillis() > suppressMaskUntilMs) || showFirstFrameVeil
             AnimatedVisibility(
                 visible = allowMask,
@@ -2017,7 +2037,7 @@ fun SessionScreen(
                 }
             }
 
-            // 14) Mid-Session Reconnecting / Failure Bottom Card (Appended #3 — NEVER centered!)
+            // 14) Mid-Session Reconnecting / Failure Bottom Card (Unified with ConnectionBottomCard visual shell)
             VeilBottomCardOverlay(
                 visible = showReconnectingCard,
                 onDismiss = {},
@@ -2026,127 +2046,37 @@ fun SessionScreen(
                 showGrabber = false,
             ) { _, _ ->
                 val rec = sessionState.recovery
-                val isExhausted = rec?.isExhausted == true || sessionState.connectionState is ConnectionState.Failed
-                val titleText = when {
-                    sessionState.connectionState is ConnectionState.Failed -> "连接已断开"
-                    isExhausted -> "未能重新连接 $hostName"
-                    else -> "正在重新连接 $hostName…"
+                val failedState = sessionState.connectionState as? ConnectionState.Failed
+                val isErrorState = failedState != null || rec?.isExhausted == true
+                val statusText = when {
+                    failedState != null -> failedState.message
+                    rec == null -> "正在尝试恢复连接…"
+                    rec.isExhausted -> "未能重新连接 · ${rec.lastError ?: "主机暂不可达"}"
+                    rec.nextRetryInSeconds > 0 -> "正在重新连接（第 ${rec.attempt} 次）· ${rec.nextRetryInSeconds} 秒后重试"
+                    else -> "正在重新连接（第 ${rec.attempt} 次）· 已等待 ${rec.elapsedSeconds}s"
                 }
-                val detailText = when (val st = sessionState.connectionState) {
-                    is ConnectionState.Failed -> st.message
-                    else -> if (rec == null) {
-                        "正在尝试恢复连接…"
-                    } else if (rec.isExhausted) {
-                        "已等待 ${rec.elapsedSeconds}s / ${rec.maxWindowSeconds}s · ${rec.lastError ?: "主机暂不可达"}"
-                    } else if (rec.nextRetryInSeconds > 0) {
-                        "第 ${rec.attempt} 次尝试 · ${rec.nextRetryInSeconds} 秒后重试（已等待 ${rec.elapsedSeconds}s / ${rec.maxWindowSeconds}s）"
-                    } else {
-                        "第 ${rec.attempt} 次尝试中…（已等待 ${rec.elapsedSeconds}s / ${rec.maxWindowSeconds}s）"
-                    }
+                val effectivePreview = remember(reconnectBridgeFrame, initialHostPreview) {
+                    (reconnectBridgeFrame ?: initialHostPreview)?.asImageBitmap()
                 }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 22.dp, end = 22.dp, top = 8.dp, bottom = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (isExhausted) {
-                            Icon(
-                                imageVector = Icons.Rounded.WarningAmber,
-                                contentDescription = null,
-                                tint = VeilColors.ErrorRedList,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        } else {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.2.dp,
-                                color = VeilColors.systemBlue(true),
-                            )
-                        }
-                        Text(
-                            text = titleText,
-                            color = VeilColors.primaryText(true),
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = detailText,
-                        color = VeilColors.secondaryText(true),
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.Center,
-                        lineHeight = 18.sp,
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clip(CircleShape)
-                                .background(VeilColors.systemBlue(true))
-                                .veilClickable(VeilPressStyle.CONTROL, onClick = onImmediateReconnect),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text("立即重试", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                        if (hasHostMacAddress) {
-                            Box(
-                                modifier = Modifier
-                                    .height(44.dp)
-                                    .clip(CircleShape)
-                                    .background(VeilColors.bottomCardPill(true))
-                                    .veilClickable(VeilPressStyle.CONTROL, onClick = onSendWakeOnLAN)
-                                    .padding(horizontal = 14.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PowerSettingsNew,
-                                        contentDescription = null,
-                                        tint = VeilColors.primaryText(true),
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Text("唤醒", color = VeilColors.primaryText(true), fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                }
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(0.8f)
-                                .height(44.dp)
-                                .clip(CircleShape)
-                                .background(VeilColors.ErrorRedSession.copy(alpha = 0.16f))
-                                .veilClickable(VeilPressStyle.CONTROL) { performDisconnect() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("断开", color = VeilColors.ErrorRedSession, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
+                val effectiveRouteCaption = routeCaption.ifBlank {
+                    sessionState.routeSource?.displayName.orEmpty()
                 }
+                val isCompactLandscape = isLandscape && screenH < 500.dp
+                UnifiedConnectionBottomCardContent(
+                    hostName = hostName,
+                    routeCaption = effectiveRouteCaption,
+                    previewBitmap = effectivePreview,
+                    isCompactLandscape = isCompactLandscape,
+                    statusText = statusText,
+                    isError = isErrorState,
+                    showSpinner = !isErrorState,
+                    isSessionRecovery = true,
+                    hasWakeOnLAN = hasHostMacAddress,
+                    onPrimaryRetry = onImmediateReconnect,
+                    onWakeOnLAN = onSendWakeOnLAN,
+                    onCancelOrDisconnect = { performDisconnect() },
+                    modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 8.dp, bottom = 20.dp),
+                )
             }
         }
     }
