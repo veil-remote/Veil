@@ -18,7 +18,7 @@
 ### 2.2 依赖隔离与传输抽象（对齐 Host v0.1.4）
 - 仅引入仓内自包含的 Apache-2.0 Swift Package：
   - `Vendor/PinnaceProtocol`（源自 `hiouttime/PinnaceHost` v0.1.4，纯 Swift `CBOR` / `ControlRequest` / `ControlResponse` / `RelayFrame` / `Passkey` 及可选的 `PinnaceCloudflare` 远程信令模块）；
-  - `Vendor/PinnaceCore`（随 `veil-remote/VeilHost` 维护，提供预编译 `pinnace_ffiFFI.xcframework`：`ios-arm64`、`ios-arm64-simulator`、`macos-arm64`，运行 `v0.1.4` `Protocol/v1.md` 第 1–4 节定义之 TLS 1.3 + `X25519MLKEM768` + ALPN `pinnace/1` + SNI `pinnace` + P-256 双向认证 + 端口 `5988` TCP/QUIC 竞速 + 前导 `42 4E 01 00`）。
+  - `Vendor/PinnaceCore`（历史路径；现已统一收口至 `veil-remote/Veil` monorepo 的 `packages/PinnaceCore`，提供预编译 `pinnace_ffiFFI.xcframework`：`ios-arm64`、`ios-arm64-simulator`、`macos-arm64`，运行 `v0.1.4` `Protocol/v1.md` 第 1–4 节定义之 TLS 1.3 + `X25519MLKEM768` + ALPN `pinnace/1` + SNI `pinnace` + P-256 双向认证 + 端口 `5988` TCP/QUIC 竞速 + 前导 `42 4E 01 00`）。
 - 为彻底隔离模块名冲突与后续切换成本，`import PinnaceCore` 严格收口在 [PinnaceTransport.swift](../../Sources/Protocol/PinnaceTransport.swift) 单一文件内，向上暴露 `PinnaceConnectionProtocol`、`PinnaceTransportProtocol` 与 `CoreTransport`。不引入 `ListViewKit`、`MarkdownView`、`Litext`、`SwiftMath`、`swift-cmark`、`DisplayLink` 等任何多余包。
 
 ### 2.3 视频编解码兼容策略

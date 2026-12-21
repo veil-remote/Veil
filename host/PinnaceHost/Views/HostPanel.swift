@@ -652,6 +652,16 @@ struct HostPanel: View {
         .font(.system(size: 11, design: .monospaced))
         .foregroundStyle(.secondary)
       Spacer()
+      Button("关于") {
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(nil)
+      }
+      .buttonStyle(.plain)
+      .font(.system(size: 11.5))
+      .foregroundStyle(.secondary)
+      Text("·")
+        .font(.system(size: 11.5))
+        .foregroundStyle(.tertiary)
       Button("退出") { NSApp.terminate(nil) }
         .buttonStyle(.plain)
         .font(.system(size: 11.5))

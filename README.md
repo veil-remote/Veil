@@ -42,7 +42,7 @@ All three platforms (macOS Host, iOS / iPadOS, and Android) are published togeth
 | **iOS / iPadOS (Veil)** | `Veil-v*-iOS-unsigned.ipa` | iOS 26+ / iPadOS 26+ (sideload via AltStore / SideStore / Sideloadly) | [Latest Release](https://github.com/veil-remote/Veil/releases/latest) |
 | **Android (Veil)** | `Veil-v*-android-arm64-signed.apk` | Android 8.0+ (`arm64-v8a`) | [Latest Release](https://github.com/veil-remote/Veil/releases/latest) |
 
-> **Unified repository:** All active development and three-platform releases are consolidated here in [`veil-remote/Veil`](https://github.com/veil-remote/Veil/releases/latest). The legacy standalone repositories have been archived and superseded by this monorepo.
+> **Unified repository:** All active development and three-platform releases are published together in [`veil-remote/Veil`](https://github.com/veil-remote/Veil/releases/latest).
 
 ## Features
 
@@ -67,8 +67,8 @@ veil-remote/Veil/
 │   ├── android/        # [MIT] Android client & Kotlin :protocol module (Gradle)
 │   └── harmony/        # [MIT] Reserved for future HarmonyOS Next client
 ├── docs/               # Shared architecture docs, design spec, formal verification & screenshots
-├── scripts/            # fetch-prebuilt-core.sh (download prebuilt XCFramework from host-v* releases)
-└── .github/workflows/  # Path-filtered CI and tag-prefix Release workflows
+├── scripts/            # fetch-prebuilt-core.sh (download prebuilt XCFramework from v* releases)
+└── .github/workflows/  # Path-filtered CI and unified v* Release workflows
 ```
 
 ## Quick Start & Building from Source
@@ -79,7 +79,7 @@ veil-remote/Veil/
   ```sh
   rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
   ```
-  *(Without Rust, once a `host-v*` release publishes an XCFramework archive, run `./scripts/fetch-prebuilt-core.sh`.)*
+  *(Without Rust, download the prebuilt XCFramework from the latest `v*` release with `./scripts/fetch-prebuilt-core.sh`.)*
 - **Android builds (`apps/android/`)**: JDK 17+ and Android SDK 35. Only needed when rebuilding `core/`: Rust + `cargo-ndk` + `aarch64-linux-android` + NDK r28+.
 
 ### 1. Build Shared Rust Core

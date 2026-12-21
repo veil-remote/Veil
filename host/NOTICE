@@ -20,7 +20,7 @@ Summary of Modifications in VeilHost (relative to PinnaceHost v0.1.4):
   - Disconnect active media pause with bounded mute-hold.
   - Live launcher/window lifecycle sync, AX guards, and stage recovery.
   - macOS 15+ compatibility and Intel `x86_64` universal binary adaptations.
-  - Monorepo `HostUpdater` filtering `host-v*` releases from
+  - Monorepo `HostUpdater` filtering unified `v*` and `host-v*` releases from
     `https://github.com/veil-remote/Veil` (in-place overwrite disabled).
 
 See the repository root `NOTICE` and `THIRD_PARTY_NOTICES.md` for full details.

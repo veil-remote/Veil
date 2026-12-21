@@ -42,7 +42,7 @@ macOS 宿主端（VeilHost）、iOS / iPadOS 与 Android 客户端均已统一�
 | **iOS / iPadOS 客户端** | `Veil-v*-iOS-unsigned.ipa` | iOS 26+ / iPadOS 26+（需 AltStore / SideStore / Sideloadly 侧载） | [最新 Release](https://github.com/veil-remote/Veil/releases/latest) |
 | **Android 客户端** | `Veil-v*-android-arm64-signed.apk` | Android 8.0+（`arm64-v8a`） | [最新 Release](https://github.com/veil-remote/Veil/releases/latest) |
 
-> **统一主仓发布：** 三端开发与发版均已合并至 [`veil-remote/Veil`](https://github.com/veil-remote/Veil/releases/latest)，原独立旧仓库已归档并由本 Monorepo 全面替代。
+> **统一主仓发布：** 三端开发与发版均已统一在 [`veil-remote/Veil`](https://github.com/veil-remote/Veil/releases/latest) 同版发布。
 
 ## 核心特性
 
@@ -67,8 +67,8 @@ veil-remote/Veil/
 │   ├── android/        # [MIT] Android 客户端与 Kotlin :protocol 模块（Gradle）
 │   └── harmony/        # [MIT] 预留 HarmonyOS Next 客户端目录
 ├── docs/               # 共享架构文档、设计规范、形式化验证与脱敏截图
-├── scripts/            # fetch-prebuilt-core.sh（从 host-v* Release 拉取预编 XCFramework）
-└── .github/workflows/  # 按路径隔离的 CI 与按 Tag 前缀触发的 Release 工作流
+├── scripts/            # fetch-prebuilt-core.sh（从 v* Release 拉取预编 XCFramework）
+└── .github/workflows/  # 按路径隔离的 CI 与统一 v* Release 工作流
 ```
 
 ## 从源码构建
@@ -79,7 +79,7 @@ veil-remote/Veil/
   ```sh
   rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
   ```
-  *（若未安装 Rust，待 `host-v*` 发布预编 XCFramework 后可直接运行 `./scripts/fetch-prebuilt-core.sh`。）*
+  *（若未安装 Rust，可直接运行 `./scripts/fetch-prebuilt-core.sh` 从最新 `v*` Release 拉取预编 XCFramework。）*
 - **Android 端（`apps/android/`）**：JDK 17+ 与 Android SDK 35；仅在重编 `core/` 时需要 Rust + `cargo-ndk` + `aarch64-linux-android` + NDK r28+。
 
 ### 1. 构建共享 Rust 核心

@@ -3,18 +3,32 @@ name: Release Host
 on:
   push:
     tags:
+      - 'v*'
       - 'host-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g., v0.1.1)'
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   release-host:
-    runs-on: macos-15
-    env:
-      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select latest Xcode 26
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$XCODE_APP" ]; then XCODE_APP="/Applications/Xcode.app"; fi
+          sudo xcode-select -s "${XCODE_APP}/Contents/Developer"
+          echo "DEVELOPER_DIR=${XCODE_APP}/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
+          swift --version
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -51,26 +65,42 @@ jobs:
             -derivedDataPath "${RUNNER_TEMP}/host-dd" \
             ARCHS="arm64 x86_64" \
             ONLY_ACTIVE_ARCH=NO \
+            DEVELOPMENT_TEAM="" \
+            PINNACE_HOST_ENTITLEMENTS="" \
+            VEILHOST_EMBED_CAMERA=NO \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Package release assets and checksums
+      - name: Ad-hoc sign and package release assets
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
         run: |
-          VERSION="${GITHUB_REF_NAME#host-v}"
+          TAG="${TAG_INPUT:-${GITHUB_REF_NAME}}"
+          VERSION="${TAG#host-}"
+          VERSION="${VERSION#v}"
           OUT="${RUNNER_TEMP}/release-assets"
           mkdir -p "$OUT"
           APP="${RUNNER_TEMP}/host-dd/Build/Products/Release/PinnaceHost.app"
           lipo -archs "${APP}/Contents/MacOS/PinnaceHost"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
           ditto -c -k --sequesterRsrc --keepParent "$APP" "${OUT}/VeilHost-v${VERSION}-macOS-universal.zip"
           ditto -c -k --sequesterRsrc --keepParent \
             packages/PinnaceCore/pinnace_ffiFFI.xcframework \
-            "${OUT}/pinnace_ffiFFI-host-v${VERSION}.xcframework.zip"
-          (cd "$OUT" && shasum -a 256 *.zip > SHA256SUMS.txt)
+            "${OUT}/pinnace_ffiFFI-v${VERSION}.xcframework.zip"
+          (cd "$OUT" && shasum -a 256 "pinnace_ffiFFI-v${VERSION}.xcframework.zip" > "pinnace_ffiFFI-v${VERSION}.xcframework.zip.sha256")
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=${VERSION}" >> "$GITHUB_ENV"
 
-      - name: Publish GitHub Release
+      - name: Publish or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            "${RUNNER_TEMP}/release-assets/"* \
-            --title "VeilHost ${GITHUB_REF_NAME#host-}" \
-            --generate-notes
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${RUNNER_TEMP}/release-assets/"* --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              "${RUNNER_TEMP}/release-assets/"* \
+              --title "Veil v${RELEASE_VERSION}" \
+              --generate-notes || \
+            gh release upload "${RELEASE_TAG}" "${RUNNER_TEMP}/release-assets/"* --clobber
+          fi

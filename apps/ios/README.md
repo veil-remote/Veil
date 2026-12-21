@@ -9,7 +9,7 @@ Native iOS / iPadOS remote Mac desktop client in the [Veil](https://github.com/v
 
 - iOS 26+ / iPadOS 26+
 - Xcode 26+ & [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
-- Rust toolchain (or run `../../scripts/fetch-prebuilt-core.sh` once a `host-v*` prebuilt XCFramework is published)
+- Rust toolchain (or run `../../scripts/fetch-prebuilt-core.sh` to download the prebuilt XCFramework from the latest `v*` release)
 
 ## Build & Test
 

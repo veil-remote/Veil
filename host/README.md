@@ -19,7 +19,7 @@ From the monorepo root:
 # 1. Build the Rust FFI XCFramework (macos-arm64_x86_64, ios-arm64, ios-arm64-simulator)
 zsh core/ffi/build-apple.sh
 
-# 2. Run unit tests (including HostUpdaterTests for host-v* tags)
+# 2. Run unit tests (including HostUpdaterTests for v* and host-v* tags)
 xcodebuild test -project host/PinnaceHost.xcodeproj -scheme PinnaceHost -destination 'platform=macOS'
 
 # 3. Universal Release build (arm64 + x86_64)

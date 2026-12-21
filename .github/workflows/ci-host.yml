@@ -14,14 +14,22 @@ on:
       - 'packages/**'
       - 'host/**'
       - '.github/workflows/ci-host.yml'
+  workflow_dispatch:
 
 jobs:
   build-and-test-host:
-    runs-on: macos-15
-    env:
-      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select latest Xcode 26
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$XCODE_APP" ]; then XCODE_APP="/Applications/Xcode.app"; fi
+          sudo xcode-select -s "${XCODE_APP}/Contents/Developer"
+          echo "DEVELOPER_DIR=${XCODE_APP}/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
+          swift --version
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -47,7 +55,9 @@ jobs:
           xcodebuild test \
             -project host/PinnaceHost.xcodeproj \
             -scheme PinnaceHost \
-            -destination 'platform=macOS'
+            -destination 'platform=macOS' \
+            DEVELOPMENT_TEAM="" \
+            PINNACE_HOST_ENTITLEMENTS=""
 
       - name: Build universal Release binary
         run: |
@@ -58,4 +68,7 @@ jobs:
             -destination 'generic/platform=macOS' \
             ARCHS="arm64 x86_64" \
             ONLY_ACTIVE_ARCH=NO \
+            DEVELOPMENT_TEAM="" \
+            PINNACE_HOST_ENTITLEMENTS="" \
+            VEILHOST_EMBED_CAMERA=NO \
             CODE_SIGNING_ALLOWED=NO

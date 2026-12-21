@@ -12,6 +12,7 @@ on:
       - 'core/**'
       - 'apps/android/**'
       - '.github/workflows/ci-android.yml'
+  workflow_dispatch:
 
 jobs:
   changes:

@@ -12,10 +12,11 @@ on:
       - 'core/**'
       - 'host/Protocol/vectors/**'
       - '.github/workflows/ci-core.yml'
+  workflow_dispatch:
 
 jobs:
   test-core:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 

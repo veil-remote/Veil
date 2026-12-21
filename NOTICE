@@ -51,7 +51,7 @@ Summary of Modifications (relative to PinnaceHost v0.1.4):
     `apps/ios/`, eliminating duplicated protocol copies.
   - TLA+/TLC formally verified concurrency and state-machine fixes with
     automated regression test coverage.
-  - Monorepo-aware `HostUpdater` filtering `host-v*` tags from
+  - Monorepo-aware `HostUpdater` filtering unified `v*` and `host-v*` tags from
     `veil-remote/Veil` Releases (in-place bundle overwrite disabled).
 
 Android Protocol Compatibility Note:

@@ -84,7 +84,7 @@ struct SetupView: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .background {
-      SailingBoats()
+      VeilBackdrop()
         .padding(.horizontal, -40)
         .padding(.top, -36)
     }

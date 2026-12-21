@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Fetches a prebuilt pinnace_ffiFFI.xcframework from veil-remote/Veil GitHub Releases (host-v* tags)
+# Fetches a prebuilt pinnace_ffiFFI.xcframework from veil-remote/Veil GitHub Releases (v* or host-v* tags)
 # so Xcode contributors without a Rust toolchain can open and build host/ and apps/ios/.
 #
 # Usage:
 #   scripts/fetch-prebuilt-core.sh
-#   scripts/fetch-prebuilt-core.sh --tag host-v0.2.0
+#   scripts/fetch-prebuilt-core.sh --tag v0.1.1
 set -euo pipefail
 
 repo="veil-remote/Veil"
@@ -17,12 +17,12 @@ while (( $# > 0 )); do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: $0 [--tag host-vX.Y.Z]"
+      echo "Usage: $0 [--tag vX.Y.Z]"
       exit 0
       ;;
     *)
       echo "Unknown option: $1" >&2
-      echo "Usage: $0 [--tag host-vX.Y.Z]" >&2
+      echo "Usage: $0 [--tag vX.Y.Z]" >&2
       exit 2
       ;;
   esac
@@ -78,7 +78,7 @@ for rel in releases:
     if requested_tag:
         if rel_tag != requested_tag:
             continue
-    elif not rel_tag.lower().startswith("host-v"):
+    elif not (rel_tag.lower().startswith("v") or rel_tag.lower().startswith("host-v")):
         continue
     assets = rel.get("assets") or []
     xcf = None

@@ -3,18 +3,32 @@ name: Release iOS
 on:
   push:
     tags:
+      - 'v*'
       - 'ios-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g., v0.1.1)'
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   release-ios:
-    runs-on: macos-15
-    env:
-      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select latest Xcode 26
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$XCODE_APP" ]; then XCODE_APP="/Applications/Xcode.app"; fi
+          sudo xcode-select -s "${XCODE_APP}/Contents/Developer"
+          echo "DEVELOPER_DIR=${XCODE_APP}/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
+          swift --version
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -37,7 +51,7 @@ jobs:
             printf 'PINNACE_CLOUDFLARE_CLIENT_ID = %s\n' "${PINNACE_CLOUDFLARE_CLIENT_ID}" >> apps/ios/Config/Local.xcconfig
           fi
           if [ -n "${PINNACE_CLOUDFLARE_REDIRECT_URL}" ]; then
-            escaped="${PINNACE_CLOUDFLARE_REDIRECT_URL/https:\/\//https:\/\$()\/}"
+            escaped="$(printf '%s' "${PINNACE_CLOUDFLARE_REDIRECT_URL}" | sed 's|https://|https:/$()/|')"
             printf 'PINNACE_CLOUDFLARE_REDIRECT_URL = %s\n' "${escaped}" >> apps/ios/Config/Local.xcconfig
           fi
 
@@ -58,21 +72,31 @@ jobs:
             -derivedDataPath "${RUNNER_TEMP}/ios-dd" \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Package unsigned IPA and checksum
+      - name: Package unsigned IPA
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
         run: |
-          VERSION="${GITHUB_REF_NAME#ios-v}"
+          TAG="${TAG_INPUT:-${GITHUB_REF_NAME}}"
+          VERSION="${TAG#ios-}"
+          VERSION="${VERSION#v}"
           OUT="${RUNNER_TEMP}/release-assets"
           STAGE="${RUNNER_TEMP}/ipa-stage/Payload"
           mkdir -p "$OUT" "$STAGE"
           cp -R "${RUNNER_TEMP}/ios-dd/Build/Products/Release-iphoneos/PinnaceClient.app" "${STAGE}/Veil.app"
-          (cd "${RUNNER_TEMP}/ipa-stage" && zip -qry "${OUT}/Veil-v${VERSION}-unsigned.ipa" Payload)
-          (cd "$OUT" && shasum -a 256 "Veil-v${VERSION}-unsigned.ipa" > "Veil-v${VERSION}-unsigned.ipa.sha256")
+          (cd "${RUNNER_TEMP}/ipa-stage" && zip -qry "${OUT}/Veil-v${VERSION}-iOS-unsigned.ipa" Payload)
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=${VERSION}" >> "$GITHUB_ENV"
 
-      - name: Publish GitHub Release
+      - name: Publish or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            "${RUNNER_TEMP}/release-assets/"* \
-            --title "Veil iOS ${GITHUB_REF_NAME#ios-}" \
-            --generate-notes
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${RUNNER_TEMP}/release-assets/"* --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              "${RUNNER_TEMP}/release-assets/"* \
+              --title "Veil v${RELEASE_VERSION}" \
+              --generate-notes || \
+            gh release upload "${RELEASE_TAG}" "${RUNNER_TEMP}/release-assets/"* --clobber
+          fi

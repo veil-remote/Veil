@@ -68,11 +68,14 @@ Open an [issue](https://github.com/veil-remote/Veil/issues) with:
 
 ## Release tagging
 
-This monorepo uses platform-prefixed release tags:
+This monorepo publishes all three platforms together under unified `vX.Y.Z` release tags:
 
-- `host-vX.Y.Z` — macOS VeilHost (`VeilHost-vX.Y.Z-macOS-universal.zip` + prebuilt `pinnace_ffiFFI` XCFramework)
-- `ios-vX.Y.Z` — iOS / iPadOS Veil (`Veil-vX.Y.Z-unsigned.ipa`)
-- `android-vX.Y.Z` — Android Veil (`Veil-Android-vX.Y.Z-arm64-v8a.apk`)
+- `VeilHost-vX.Y.Z-macOS-universal.zip` — macOS VeilHost (Universal `arm64` + `x86_64`)
+- `pinnace_ffiFFI-vX.Y.Z.xcframework.zip` (+ `.sha256`) — prebuilt Apple XCFramework for `scripts/fetch-prebuilt-core.sh`
+- `Veil-vX.Y.Z-iOS-unsigned.ipa` — iOS / iPadOS Veil
+- `Veil-vX.Y.Z-android-arm64-signed.apk` — Android Veil (`arm64-v8a`)
+
+Legacy platform-prefixed tags (`host-v*`, `ios-v*`, `android-v*`) remain supported by the release workflows and `HostUpdater`.
 
 ## Licensing
 
