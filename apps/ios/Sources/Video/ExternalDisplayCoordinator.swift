@@ -1744,6 +1744,7 @@ public final class ExternalDisplaySceneAccessoryHostViewController: UIViewContro
   }
 
   public func registerExternalDisplayAccessoryIfNeeded() {
+    #if compiler(>=6.4)
     guard #available(iOS 27.0, *) else { return }
     if let existing = accessoryRegistrationStorage as? UISceneAccessoryRegistration {
       existing.isEnabled = true
@@ -1767,9 +1768,11 @@ public final class ExternalDisplaySceneAccessoryHostViewController: UIViewContro
     if registration.isAvailable {
       coordinator.startMonitoringIfNeeded()
     }
+    #endif
   }
 
   public func syncAccessoryAvailability() {
+    #if compiler(>=6.4)
     guard #available(iOS 27.0, *),
           let registration = accessoryRegistrationStorage as? UISceneAccessoryRegistration
     else { return }
@@ -1785,13 +1788,16 @@ public final class ExternalDisplaySceneAccessoryHostViewController: UIViewContro
         coordinator.startMonitoringIfNeeded()
       }
     }
+    #endif
   }
 
   public func unregisterExternalDisplayAccessory() {
+    #if compiler(>=6.4)
     guard #available(iOS 27.0, *) else { return }
     if let registration = accessoryRegistrationStorage as? UISceneAccessoryRegistration {
       unregisterSceneAccessory(registration)
     }
+    #endif
     accessoryRegistrationStorage = nil
     isSceneAccessoryRegistered = false
     isSceneAccessoryAvailable = false

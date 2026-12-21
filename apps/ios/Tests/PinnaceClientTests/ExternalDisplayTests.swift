@@ -258,11 +258,13 @@ struct ExternalDisplayTests {
   @MainActor
   @Test("iOS 27 UISceneAccessory bridge registers on root WindowGroup and supports clean teardown")
   func ios27SceneAccessoryRegistrationLifecycle() throws {
+    #if compiler(>=6.4)
     if #available(iOS 27.0, *) {
       let accessoryConfig = ExternalDisplayCoordinator.makeExternalDisplayAccessorySceneConfiguration()
       #expect(accessoryConfig.delegateClass === ExternalDisplaySceneDelegate.self)
       #expect(ExternalDisplayCoordinator.shared.isSceneAccessoryRegistered == true)
     }
+    #endif
 
     let appScene = try #require(
       UIApplication.shared.connectedScenes
@@ -279,10 +281,12 @@ struct ExternalDisplayTests {
     hostVC.loadViewIfNeeded()
     hostVC.registerExternalDisplayAccessoryIfNeeded()
 
+    #if compiler(>=6.4)
     if #available(iOS 27.0, *) {
       #expect(hostVC.isSceneAccessoryRegistered == true)
       #expect(isolatedCoordinator.isSceneAccessoryRegistered == true)
     }
+    #endif
 
     hostVC.unregisterExternalDisplayAccessory()
     #expect(hostVC.isSceneAccessoryRegistered == false)

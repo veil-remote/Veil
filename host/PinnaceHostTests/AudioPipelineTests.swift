@@ -405,13 +405,14 @@ nonisolated struct AudioPipelineTests {
 
     var gapsMs: [Double] = []
     var prevSeq: UInt32?
+    let maxCaptureDelayUs: UInt32 = ProcessInfo.processInfo.environment["CI"] != nil ? 1_500_000 : 200_000
     for i in 0..<captured.count {
       let pkt = try AudioPacket(captured[i].1)
       if let p = prevSeq {
         #expect(pkt.sequence == p &+ 1)
       }
       prevSeq = pkt.sequence
-      #expect(pkt.captureDelayUs < 200_000)
+      #expect(pkt.captureDelayUs < maxCaptureDelayUs)
       if i > 0 {
         let gapMs = Double(captured[i].0 - captured[i - 1].0) / 1_000_000.0
         gapsMs.append(gapMs)

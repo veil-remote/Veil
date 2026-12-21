@@ -53,6 +53,7 @@ private final class DisplayLinkDriver: NSObject, @unchecked Sendable {
     stop()
 
     let link: CADisplayLink
+    #if compiler(>=6.4)
     if #available(iOS 27.0, *), let sceneLink = windowScene?.displayLink(target: self, selector: #selector(onTick)) {
       link = sceneLink
     } else if let screenLink = windowScene?.screen.displayLink(withTarget: self, selector: #selector(onTick)) {
@@ -60,6 +61,13 @@ private final class DisplayLinkDriver: NSObject, @unchecked Sendable {
     } else {
       link = CADisplayLink(target: self, selector: #selector(onTick))
     }
+    #else
+    if let screenLink = windowScene?.screen.displayLink(withTarget: self, selector: #selector(onTick)) {
+      link = screenLink
+    } else {
+      link = CADisplayLink(target: self, selector: #selector(onTick))
+    }
+    #endif
     link.add(to: .main, forMode: .common)
     lock.withLock {
       link.isPaused = isPaused

@@ -2438,7 +2438,7 @@ public struct AppLibrarySheetView: View {
     let dockApps = catalog.filteredDockApps(query: searchText)
     let filteredApps = catalog.filteredAllApps(query: searchText, runningOnly: runningOnly)
 
-    GeometryReader { proxy in
+    let baseContent = GeometryReader { proxy in
       let fallbackMetrics = SessionSafeAreaMetrics.currentWindowFallback()
       let resolvedBottomSafe = max(proxy.safeAreaInsets.bottom, fallbackMetrics.bottomInset)
       let resolvedTopSafe = max(proxy.safeAreaInsets.top, safeAreaMetrics?.topInset ?? 0, fallbackMetrics.topInset)
@@ -2608,160 +2608,178 @@ public struct AppLibrarySheetView: View {
         onRenderedSnapshotChanged?(snapshot)
       }
     }
-    .ignoresSafeArea(.container, edges: .all)
-    .environment(\.colorScheme, .dark)
-    .preferredColorScheme(.dark)
-    .accessibilityIdentifier("appLibrarySheet")
-    .onAppear {
-      HapticFeedback.shared.prepare()
-      wirePresentationMetricsBridgeIfNeeded()
-      handlePresentationVisibilityChanged(isNowPresented: isPresented)
+    let withLifecycle = applyLifecycleModifiers(to: baseContent)
+    return applySheetStateModifiers(to: withLifecycle, windowCountsByGroupID: windowCountsByGroupID)
+  }
+
+  private func runSkeletonTimeoutTask() async {
+    guard skeletonMachine.phase == .skeleton else { return }
+    if session.launcher != nil {
+      scheduleSkeletonRevealIfReady()
+      return
     }
-    .onChange(of: skeletonMachine.phase) { oldPhase, newPhase in
-      if oldPhase != .content && newPhase == .content && isPresented {
-        triggerWindowEntranceWave()
+    try? await Task.sleep(for: DrawerSkeletonVisualSpec.timeoutDuration)
+    guard !Task.isCancelled else { return }
+    if session.launcher == nil {
+      let duration = DrawerSkeletonVisualSpec.crossFadeDuration
+      withAnimation(.easeInOut(duration: duration)) {
+        _ = skeletonMachine.evaluateTimeout(hasData: false, now: ContinuousClock.now)
       }
     }
-    .onChange(of: isPresented) { _, nowPresented in
-      wirePresentationMetricsBridgeIfNeeded()
-      handlePresentationVisibilityChanged(isNowPresented: nowPresented)
-    }
-    .onChange(of: scenePhase) { _, newPhase in
-      session.setAppForegroundActive(newPhase == .active)
-    }
-    .onChange(of: session.launcher == nil) { _, isNil in
-      if isNil {
-        startSkeletonLoadingCycle(triggerFetch: false)
-      } else {
-        scheduleSkeletonRevealIfReady()
+  }
+
+  private func applyLifecycleModifiers<Content: View>(to content: Content) -> some View {
+    content
+      .ignoresSafeArea(.container, edges: .all)
+      .environment(\.colorScheme, .dark)
+      .preferredColorScheme(.dark)
+      .accessibilityIdentifier("appLibrarySheet")
+      .onAppear {
+        HapticFeedback.shared.prepare()
+        wirePresentationMetricsBridgeIfNeeded()
+        handlePresentationVisibilityChanged(isNowPresented: isPresented)
       }
-    }
-    .onChange(of: session.launcherUpdatedAt) { _, updatedAt in
-      if updatedAt != nil, session.launcher != nil {
-        scheduleSkeletonRevealIfReady()
-      }
-    }
-    .task(id: skeletonCycleID) {
-      guard skeletonMachine.phase == .skeleton else { return }
-      if session.launcher != nil {
-        scheduleSkeletonRevealIfReady()
-        return
-      }
-      try? await Task.sleep(for: DrawerSkeletonVisualSpec.timeoutDuration)
-      guard !Task.isCancelled else { return }
-      if session.launcher == nil {
-        withAnimation(.easeInOut(duration: DrawerSkeletonVisualSpec.crossFadeDuration)) {
-          _ = skeletonMachine.evaluateTimeout(hasData: false, now: .now)
+      .onChange(of: skeletonMachine.phase) { oldPhase, newPhase in
+        if oldPhase != .content && newPhase == .content && isPresented {
+          triggerWindowEntranceWave()
         }
       }
-    }
-    .onDisappear {
-      prefetchTask?.cancel()
-      prefetchTask = nil
-      session.setAppLibraryVisible(false)
-      session.dismissDockMenu()
-      drawerPopover = .none
-    }
-    .onChange(of: session.activeDockMenuPath) { _, newPath in
-      if newPath != nil {
-        dockMenuNavState.reset()
+      .onChange(of: isPresented) { _, nowPresented in
+        wirePresentationMetricsBridgeIfNeeded()
+        handlePresentationVisibilityChanged(isNowPresented: nowPresented)
       }
-    }
-    .onChange(of: session.launchSuccessCount) { oldValue, newValue in
-      if newValue > oldValue {
-        closeSheet(clearLaunchError: false)
+      .onChange(of: scenePhase) { _, newPhase in
+        session.setAppForegroundActive(newPhase == .active)
       }
-    }
-    .onChange(of: selectedDetent) { _, newDetent in
-      let nextStage = DockSheetDetentStage.from(detent: newDetent, isPresented: isPresented)
-      liveMetricsBox.resetForDetentChange(stage: nextStage)
-      if nextStage == .collapsed, !expandedStackGroupIDs.isEmpty {
-        expandedStackGroupIDs.removeAll()
-      }
-      withAnimation(AppLibraryLayoutSpec.searchChromeSpring) {
-        searchChromeState.revealProgress = (nextStage == .large) ? 1.0 : 0.0
-        if nextStage == .large || presentationMetricsBridge == nil {
-          searchChromeState.viewportBottomCompensationY = 0
+      .onChange(of: session.launcher == nil) { _, isNil in
+        if isNil {
+          startSkeletonLoadingCycle(triggerFetch: false)
+        } else {
+          scheduleSkeletonRevealIfReady()
         }
-        if presentationMetricsBridge == nil {
-          bottomChromeState.fullScreenProgress = (presentationMode == .fullScreenEntry || nextStage == .large) ? 1.0 : 0.0
+      }
+      .onChange(of: session.launcherUpdatedAt) { _, updatedAt in
+        if updatedAt != nil, session.launcher != nil {
+          scheduleSkeletonRevealIfReady()
         }
-        if nextStage != .large {
-          if isLandscapeSearchActive {
-            isLandscapeSearchActive = false
-            isLandscapeSearchFocused = false
+      }
+      .task(id: skeletonCycleID) {
+        await runSkeletonTimeoutTask()
+      }
+      .onDisappear {
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        session.setAppLibraryVisible(false)
+        session.dismissDockMenu()
+        drawerPopover = .none
+      }
+      .onChange(of: session.activeDockMenuPath) { _, newPath in
+        if newPath != nil {
+          dockMenuNavState.reset()
+        }
+      }
+      .onChange(of: session.launchSuccessCount) { oldValue, newValue in
+        if newValue > oldValue {
+          closeSheet(clearLaunchError: false)
+        }
+      }
+  }
+
+  private func applySheetStateModifiers<Content: View>(
+    to content: Content,
+    windowCountsByGroupID: [String: Int]
+  ) -> some View {
+    content
+      .onChange(of: selectedDetent) { _, newDetent in
+        let nextStage = DockSheetDetentStage.from(detent: newDetent, isPresented: isPresented)
+        liveMetricsBox.resetForDetentChange(stage: nextStage)
+        if nextStage == .collapsed, !expandedStackGroupIDs.isEmpty {
+          expandedStackGroupIDs.removeAll()
+        }
+        withAnimation(AppLibraryLayoutSpec.searchChromeSpring) {
+          searchChromeState.revealProgress = (nextStage == .large) ? 1.0 : 0.0
+          if nextStage == .large || presentationMetricsBridge == nil {
+            searchChromeState.viewportBottomCompensationY = 0
           }
-          if drawerPopover != .none {
+          if presentationMetricsBridge == nil {
+            bottomChromeState.fullScreenProgress = (presentationMode == .fullScreenEntry || nextStage == .large) ? 1.0 : 0.0
+          }
+          if nextStage != .large {
+            if isLandscapeSearchActive {
+              isLandscapeSearchActive = false
+              isLandscapeSearchFocused = false
+            }
+            if drawerPopover != .none {
+              drawerPopover = .none
+            }
+          }
+        }
+        if isPresented, (nextStage == .peek || nextStage == .large) {
+          applyTargetWindowRows(DrawerSettledRowController.targetRows(for: nextStage))
+        }
+      }
+      .onChange(of: presentationMode) { _, newMode in
+        if newMode == .fullScreenEntry {
+          bottomChromeState.fullScreenProgress = 1.0
+        } else if presentationMetricsBridge == nil {
+          bottomChromeState.fullScreenProgress = (currentStage == .large) ? 1.0 : 0.0
+        }
+      }
+      .onChange(of: isLandscapeSearchActive) { _, active in
+        if active {
+          Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(60))
+            guard isLandscapeSearchActive else { return }
+            isLandscapeSearchFocused = true
+          }
+        } else {
+          isLandscapeSearchFocused = false
+        }
+      }
+      .onChange(of: searchText) { oldValue, newValue in
+        resetPrefetch()
+        let wasSearching = !oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isNowSearching = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if wasSearching && !isNowSearching && !expandedStackGroupIDs.isEmpty {
+          withAnimation(reflowSpring) {
+            expandedStackGroupIDs.removeAll()
+          }
+        }
+      }
+      .onChange(of: windowCountsByGroupID) { _, newCounts in
+        let staleIDs = expandedStackGroupIDs.filter {
+          (newCounts[$0] ?? 0) <= DrawerWindowReflowPlanner.defaultStackThreshold
+        }
+        if !staleIDs.isEmpty {
+          withAnimation(reflowSpring) {
+            expandedStackGroupIDs.subtract(staleIDs)
+          }
+        }
+      }
+      .onChange(of: runningOnly) { _, _ in
+        resetPrefetch()
+      }
+      .onChange(of: session.hasActiveTouchBar) { _, hasTB in
+        if !hasTB, drawerPopover == .touchBar {
+          withAnimation(VeilMotion.control) {
             drawerPopover = .none
           }
         }
       }
-      if isPresented, (nextStage == .peek || nextStage == .large) {
-        applyTargetWindowRows(DrawerSettledRowController.targetRows(for: nextStage))
+      #if DEBUG
+      .onReceive(NotificationCenter.default.publisher(for: .veilDebugCommand)) { note in
+        guard ProcessInfo.processInfo.arguments.contains("-ui-test-hooks"),
+              let cmd = note.object as? String
+        else { return }
+        let liveCatalog = AppLibraryCatalog.build(
+          from: session.launcher,
+          activeWindowID: session.activeWindow?.id,
+          activeAppPath: session.activeAppPath,
+          showsWindow: session.showsWindow
+        )
+        handleDebugCommand(cmd, catalog: liveCatalog)
       }
-    }
-    .onChange(of: presentationMode) { _, newMode in
-      if newMode == .fullScreenEntry {
-        bottomChromeState.fullScreenProgress = 1.0
-      } else if presentationMetricsBridge == nil {
-        bottomChromeState.fullScreenProgress = (currentStage == .large) ? 1.0 : 0.0
-      }
-    }
-    .onChange(of: isLandscapeSearchActive) { _, active in
-      if active {
-        Task { @MainActor in
-          try? await Task.sleep(for: .milliseconds(60))
-          guard isLandscapeSearchActive else { return }
-          isLandscapeSearchFocused = true
-        }
-      } else {
-        isLandscapeSearchFocused = false
-      }
-    }
-    .onChange(of: searchText) { oldValue, newValue in
-      resetPrefetch()
-      let wasSearching = !oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      let isNowSearching = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      if wasSearching && !isNowSearching && !expandedStackGroupIDs.isEmpty {
-        withAnimation(reflowSpring) {
-          expandedStackGroupIDs.removeAll()
-        }
-      }
-    }
-    .onChange(of: windowCountsByGroupID) { _, newCounts in
-      let staleIDs = expandedStackGroupIDs.filter {
-        (newCounts[$0] ?? 0) <= DrawerWindowReflowPlanner.defaultStackThreshold
-      }
-      if !staleIDs.isEmpty {
-        withAnimation(reflowSpring) {
-          expandedStackGroupIDs.subtract(staleIDs)
-        }
-      }
-    }
-    .onChange(of: runningOnly) { _, _ in
-      resetPrefetch()
-    }
-    .onChange(of: session.hasActiveTouchBar) { _, hasTB in
-      if !hasTB, drawerPopover == .touchBar {
-        withAnimation(VeilMotion.control) {
-          drawerPopover = .none
-        }
-      }
-    }
-    #if DEBUG
-    .onReceive(NotificationCenter.default.publisher(for: .veilDebugCommand)) { note in
-      guard ProcessInfo.processInfo.arguments.contains("-ui-test-hooks"),
-            let cmd = note.object as? String
-      else { return }
-      let liveCatalog = AppLibraryCatalog.build(
-        from: session.launcher,
-        activeWindowID: session.activeWindow?.id,
-        activeAppPath: session.activeAppPath,
-        showsWindow: session.showsWindow
-      )
-      handleDebugCommand(cmd, catalog: liveCatalog)
-    }
-    #endif
+      #endif
   }
 
   private func wirePresentationMetricsBridgeIfNeeded() {
