@@ -405,9 +405,13 @@ nonisolated struct AudioPipelineTests {
 
     var gapsMs: [Double] = []
     var prevSeq: UInt32?
+    #if CI_RUNNER
+    let maxCaptureDelayUs: UInt32 = 1_500_000
+    #else
     let env = ProcessInfo.processInfo.environment
     let isCI = env["CI"] != nil || env["GITHUB_ACTIONS"] != nil || env["TEST_RUNNER_CI"] != nil
     let maxCaptureDelayUs: UInt32 = isCI ? 1_500_000 : 200_000
+    #endif
     for i in 0..<captured.count {
       let pkt = try AudioPacket(captured[i].1)
       if let p = prevSeq {

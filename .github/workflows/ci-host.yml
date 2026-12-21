@@ -51,6 +51,8 @@ jobs:
         run: swift test
 
       - name: Test PinnaceHost
+        env:
+          TEST_RUNNER_CI: "1"
         run: |
           xcodebuild test \
             -project host/PinnaceHost.xcodeproj \
@@ -58,7 +60,7 @@ jobs:
             -destination 'platform=macOS' \
             DEVELOPMENT_TEAM="" \
             PINNACE_HOST_ENTITLEMENTS="" \
-            TEST_RUNNER_CI=1
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG CI_RUNNER"
 
       - name: Build universal Release binary
         run: |
