@@ -169,7 +169,13 @@ public struct SessionSystemChromePolicy: Equatable, Sendable {
 private final class PassthroughHUDHostingController: UIHostingController<AnyView> {
   var targetDockFadeAlphaProvider: (() -> CGFloat)?
   private var rotationAlphaAnimator: UIViewPropertyAnimator?
+  private var rotationTransitionToken: UInt64 = 0
+  private var rotationSafetyTask: Task<Void, Never>?
   private(set) var isAspectRotationFadingOut = false
+
+  deinit {
+    rotationSafetyTask?.cancel()
+  }
 
   var isRotationAlphaTransitionActive: Bool {
     isAspectRotationFadingOut || rotationAlphaAnimator != nil
@@ -219,6 +225,9 @@ private final class PassthroughHUDHostingController: UIHostingController<AnyView
   }
 
   func cancelRotationAlphaAnimationIfNeeded() {
+    rotationTransitionToken &+= 1
+    rotationSafetyTask?.cancel()
+    rotationSafetyTask = nil
     isAspectRotationFadingOut = false
     rotationAlphaAnimator?.stopAnimation(true)
     rotationAlphaAnimator = nil
@@ -226,6 +235,9 @@ private final class PassthroughHUDHostingController: UIHostingController<AnyView
 
   func reconcileAlphaIfIdle() {
     guard !isRotationAlphaTransitionActive else { return }
+    if view.isHidden {
+      view.isHidden = false
+    }
     let targetAlpha = targetDockFadeAlphaProvider?() ?? 1.0
     if abs(view.alpha - targetAlpha) > 0.01 {
       view.alpha = targetAlpha
@@ -243,11 +255,24 @@ private final class PassthroughHUDHostingController: UIHostingController<AnyView
       && currentSize.height > 10
       && ((size.width > size.height) != (currentSize.width > currentSize.height))
 
+    rotationTransitionToken &+= 1
+    let token = rotationTransitionToken
+    rotationSafetyTask?.cancel()
+    rotationSafetyTask = nil
     rotationAlphaAnimator?.stopAnimation(true)
     rotationAlphaAnimator = nil
     isAspectRotationFadingOut = aspectFlipped
+    if view.isHidden {
+      view.isHidden = false
+    }
     if aspectFlipped {
       view.alpha = 0
+      rotationSafetyTask = Task { @MainActor [weak self] in
+        try? await Task.sleep(for: .milliseconds(650))
+        guard !Task.isCancelled, let self, self.rotationTransitionToken == token else { return }
+        self.cancelRotationAlphaAnimationIfNeeded()
+        self.reconcileAlphaIfIdle()
+      }
     } else {
       view.alpha = targetDockFadeAlphaProvider?() ?? 1.0
     }
@@ -257,7 +282,7 @@ private final class PassthroughHUDHostingController: UIHostingController<AnyView
       self.view.setNeedsLayout()
       self.view.layoutIfNeeded()
     }, completion: { [weak self] _ in
-      guard let self else { return }
+      guard let self, self.rotationTransitionToken == token else { return }
       self.isAspectRotationFadingOut = false
       let targetAlpha = self.targetDockFadeAlphaProvider?() ?? 1.0
       if aspectFlipped {
@@ -269,13 +294,19 @@ private final class PassthroughHUDHostingController: UIHostingController<AnyView
           if self.rotationAlphaAnimator === animator {
             self.rotationAlphaAnimator = nil
           }
-          if position != .end {
+          if self.rotationTransitionToken == token {
+            self.rotationSafetyTask?.cancel()
+            self.rotationSafetyTask = nil
+          }
+          if position != .end || self.view.alpha < targetAlpha - 0.01 {
             self.view.alpha = self.targetDockFadeAlphaProvider?() ?? targetAlpha
           }
         }
         self.rotationAlphaAnimator = animator
         animator.startAnimation()
       } else {
+        self.rotationSafetyTask?.cancel()
+        self.rotationSafetyTask = nil
         self.view.alpha = targetAlpha
       }
     })
@@ -352,6 +383,7 @@ public final class SessionHUDOverlayWindowController: NSObject, UIGestureRecogni
     interactiveRects: [CGRect],
     portraitDockPanHitRects: [CGRect]? = nil,
     hidesLandscapeSystemChrome: Bool = false,
+    isDrawerDragging: Bool = false,
     isPortraitDockPanEnabled: Bool = false,
     onDockPanBegan: (() -> Void)? = nil,
     onDockPanChanged: ((CGFloat) -> Void)? = nil,
@@ -385,6 +417,10 @@ public final class SessionHUDOverlayWindowController: NSObject, UIGestureRecogni
       return
     }
 
+    if !isDrawerDragging && dockFadeAnimator == nil && abs(dockFadeAlpha - 1.0) > 0.01 {
+      setDockFadeAlpha(1.0, animated: false)
+    }
+
     let wrapped = AnyView(content().environment(\.colorScheme, .dark))
     if let existingWindow = window, existingWindow.windowScene === scene, let hosting = hostingController {
       hosting.rootView = wrapped
@@ -393,8 +429,18 @@ public final class SessionHUDOverlayWindowController: NSObject, UIGestureRecogni
       existingWindow.hasActivePopover = hasActivePopover
       existingWindow.interactiveRectsInWindow = interactiveRects
       existingWindow.trailingEdgeTriggerRectInWindow = isLandscapeTrailingEdgePanEnabled ? trailingEdgeTriggerRect : .zero
+      let expectedWindowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 1)
+      if existingWindow.windowLevel != expectedWindowLevel {
+        existingWindow.windowLevel = expectedWindowLevel
+      }
+      if abs(existingWindow.alpha - 1.0) > 0.01 {
+        existingWindow.alpha = 1.0
+      }
       if existingWindow.isHidden {
         existingWindow.isHidden = false
+      }
+      if hosting.view.isHidden {
+        hosting.view.isHidden = false
       }
       if dockFadeAnimator == nil {
         hosting.reconcileAlphaIfIdle()
@@ -649,6 +695,7 @@ private struct SessionHUDOverlayWindowBridge<HUDContent: View>: UIViewRepresenta
   let interactiveRects: [CGRect]
   let portraitDockPanHitRects: [CGRect]?
   let hidesLandscapeSystemChrome: Bool
+  let isDrawerDragging: Bool
   let isPortraitDockPanEnabled: Bool
   let onDockPanBegan: () -> Void
   let onDockPanChanged: (CGFloat) -> Void
@@ -683,6 +730,7 @@ private struct SessionHUDOverlayWindowBridge<HUDContent: View>: UIViewRepresenta
         interactiveRects: interactiveRects,
         portraitDockPanHitRects: portraitDockPanHitRects,
         hidesLandscapeSystemChrome: hidesLandscapeSystemChrome,
+        isDrawerDragging: isDrawerDragging,
         isPortraitDockPanEnabled: isPortraitDockPanEnabled,
         onDockPanBegan: onDockPanBegan,
         onDockPanChanged: onDockPanChanged,
@@ -1179,6 +1227,7 @@ public struct SessionContainerView: View {
   @State private var activeLaunchTransition: ActiveLaunchTransitionState? = nil
   @State private var launchTransitionCleanupTask: Task<Void, Never>? = nil
   @State private var launchTransitionSafetyTask: Task<Void, Never>? = nil
+  @State private var sessionAppearSettleTask: Task<Void, Never>? = nil
   @State private var isReconnectBannerVisible = false
   @State private var reconnectBannerShownAt: ContinuousClock.Instant? = nil
   @State private var reconnectBannerHideTask: Task<Void, Never>? = nil
@@ -2002,6 +2051,10 @@ public struct SessionContainerView: View {
           zoomResetPillRect.isEmpty || !Self.rectsApproximatelyEqual($0, zoomResetPillRect)
         }
 
+        let isAnyDrawerDragActive = drawerControllerBox.isDockInteractiveDragActive
+          || drawerControllerBox.isTrailingEdgeDragActive
+          || (drawerControllerBox.controller?.isAnyInteractiveDragActiveForHUD ?? false)
+
         SessionHUDOverlayWindowBridge(
           controller: hudWindowController,
           isVisible: isHUDOverlayVisible,
@@ -2009,6 +2062,7 @@ public struct SessionContainerView: View {
           interactiveRects: hudInteractiveWindowRects,
           portraitDockPanHitRects: portraitDockPanHitRects,
           hidesLandscapeSystemChrome: systemChromePolicy.hidesStatusBar,
+          isDrawerDragging: isAnyDrawerDragActive,
           isPortraitDockPanEnabled: !isPad
             && containerScreenSize.width < containerScreenSize.height
             && activePopover == .none
@@ -2176,6 +2230,7 @@ public struct SessionContainerView: View {
         if fallback != containerSafeAreaMetrics {
           containerSafeAreaMetrics = fallback
         }
+        reconcileStaleKeyboardAndHUDState(forceCanvasReconcile: true)
       }
 
       if let lockedUser = session.lockedUser,
@@ -2595,6 +2650,44 @@ public struct SessionContainerView: View {
     lifecycleBox.setAllowAudioMixWithOthers(settings.allowAudioMixWithOthers)
     syncReconnectBannerState()
     registerScreenshotShareHandler()
+    sessionAppearSettleTask?.cancel()
+    sessionAppearSettleTask = nil
+    if (session.isActiveStreamingSession || session.receivedVideoFrames > 0) && !isContainerPresentationSettled {
+      sessionAppearSettleTask = Task { @MainActor in
+        try? await Task.sleep(for: .milliseconds(210))
+        guard !Task.isCancelled else { return }
+        if session.isActiveStreamingSession || session.receivedVideoFrames > 0 {
+          isContainerPresentationSettled = true
+        }
+      }
+    }
+    reconcileStaleKeyboardAndHUDState(forceCanvasReconcile: true)
+  }
+
+  private func reconcileStaleKeyboardAndHUDState(forceCanvasReconcile: Bool) {
+    let vc = canvasControllerBox.controller
+    if forceCanvasReconcile, let vc, !vc.isInputFirstResponder {
+      _ = vc.reconcileKeyboardStateIfNeeded(force: true)
+    }
+    let hasResponder = vc?.isInputFirstResponder ?? false
+    let isAwaiting = vc?.isAwaitingSoftKeyboard ?? false
+    let hasSystemKeyboard = vc?.isSystemKeyboardVisible ?? false
+
+    if isKeyboardVisible && !hasResponder && !isAwaiting {
+      isKeyboardVisible = false
+    }
+    if isSystemKeyboardVisible && !hasSystemKeyboard {
+      isSystemKeyboardVisible = false
+    }
+    if !isKeyboardVisible && !isSystemKeyboardVisible && keyboardOverlapHeight != 0 {
+      keyboardOverlapHeight = 0
+    }
+    let isDraggingDrawer = drawerControllerBox.isDockInteractiveDragActive
+      || drawerControllerBox.isTrailingEdgeDragActive
+      || (drawerControllerBox.controller?.isAnyInteractiveDragActiveForHUD ?? false)
+    if !showLibrarySheet && !isDraggingDrawer {
+      hudWindowController.setDockFadeAlpha(1.0, animated: false)
+    }
   }
 
   private func handleSessionDisappear() {
@@ -2605,6 +2698,8 @@ public struct SessionContainerView: View {
     launchTransitionCleanupTask = nil
     launchTransitionSafetyTask?.cancel()
     launchTransitionSafetyTask = nil
+    sessionAppearSettleTask?.cancel()
+    sessionAppearSettleTask = nil
     reconnectBannerHideTask?.cancel()
     reconnectBannerHideTask = nil
     isReconnectBannerVisible = false
@@ -2716,12 +2811,22 @@ public struct SessionContainerView: View {
       }
       .task(id: isStreaming) {
         guard isStreaming else {
+          sessionAppearSettleTask?.cancel()
+          sessionAppearSettleTask = nil
           isContainerPresentationSettled = false
           return
         }
         try? await Task.sleep(for: .milliseconds(210))
         guard !Task.isCancelled else { return }
+        sessionAppearSettleTask?.cancel()
+        sessionAppearSettleTask = nil
         isContainerPresentationSettled = true
+      }
+      .task(id: effectiveKeyboardVisible) {
+        guard effectiveKeyboardVisible else { return }
+        try? await Task.sleep(for: .milliseconds(850))
+        guard !Task.isCancelled else { return }
+        reconcileStaleKeyboardAndHUDState(forceCanvasReconcile: true)
       }
       .task(id: session.receivedVideoFrames > 0 && session.hasRenderedFirstSampleInCurrentConnection) {
         guard session.receivedVideoFrames > 0, session.hasRenderedFirstSampleInCurrentConnection else {
@@ -2758,6 +2863,7 @@ public struct SessionContainerView: View {
         )
         if isUnlocked {
           lockKeyboardObserver.reset()
+          reconcileStaleKeyboardAndHUDState(forceCanvasReconcile: true)
           if session.isActiveStreamingSession,
              !externalDisplayCoordinator.isOutputtingToExternalDisplay,
              !isBuiltInFullDesktopActive,
@@ -2975,6 +3081,15 @@ public struct SessionContainerView: View {
         }
         hudWindowController.dismissPresentedContextMenus()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        isKeyboardVisible = false
+        canvasControllerBox.controller?.setSoftKeyboardVisible(false)
+        reconcileStaleKeyboardAndHUDState(forceCanvasReconcile: true)
+      } else if newPhase == .active {
+        reconcileStaleKeyboardAndHUDState(forceCanvasReconcile: false)
+        Task { @MainActor in
+          try? await Task.sleep(for: .milliseconds(250))
+          reconcileStaleKeyboardAndHUDState(forceCanvasReconcile: true)
+        }
       }
       autoKeyboardController.noteOverlayOrLockChanged(
         isBlocked: newPhase != .active || session.lockedUser != nil || showLibrarySheet || activePopover != .none || hasAnyModalSheet,
@@ -2998,6 +3113,8 @@ public struct SessionContainerView: View {
           isNativeMenuPresented = false
         }
         hudWindowController.dismissPresentedContextMenus()
+      } else {
+        reconcileStaleKeyboardAndHUDState(forceCanvasReconcile: true)
       }
     }
     .onChange(of: activePopover) { _, newPopover in
@@ -3057,13 +3174,7 @@ public struct SessionContainerView: View {
           drawerSearchText = ""
         }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        let vc = canvasControllerBox.controller
-        if isKeyboardVisible, !(vc?.isInputFirstResponder ?? false), !(vc?.isAwaitingSoftKeyboard ?? false) {
-          isKeyboardVisible = false
-        }
-        if isSystemKeyboardVisible, !(vc?.isSystemKeyboardVisible ?? false) {
-          isSystemKeyboardVisible = false
-        }
+        reconcileStaleKeyboardAndHUDState(forceCanvasReconcile: true)
         currentDetentStage = .collapsed
         lifecycleBox.invalidatePictureInPicturePlaybackState()
         if launcherPresentationMode == .fullScreenEntry {

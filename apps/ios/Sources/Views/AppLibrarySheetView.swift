@@ -6325,6 +6325,9 @@ public final class DrawerPresentationController: UIViewController, UIGestureReco
   public var debugIsAppliedPresented: Bool { appliedIsPresented }
   public var debugIsExternalDockDragActive: Bool { isExternalDockDragActive }
   public var debugIsExternalTrailingDragActive: Bool { isExternalTrailingDragActive }
+  public var isAnyInteractiveDragActiveForHUD: Bool {
+    isPanActive || isExternalDockDragActive || isExternalTrailingDragActive
+  }
 
   private func currentTrailingCutoutInset() -> CGFloat {
     let insets = view.window?.safeAreaInsets ?? view.safeAreaInsets
@@ -6452,11 +6455,19 @@ public final class DrawerPresentationController: UIViewController, UIGestureReco
         activeAnimator?.stopAnimation(true)
         activeAnimator = nil
       }
-      if isExternalDockDragActive || isExternalTrailingDragActive {
+      let wasExternalDockDrag = isExternalDockDragActive
+      let wasExternalTrailingDrag = isExternalTrailingDragActive
+      if wasExternalDockDrag || wasExternalTrailingDrag {
         isExternalDockDragActive = false
         isExternalTrailingDragActive = false
         passthroughRoot.isAnimatingDismiss = false
         onTrailingInteractiveHUDAlphaChanged?(1.0, false)
+        if wasExternalDockDrag {
+          onExternalDockDragSettled?(.collapsed)
+        }
+        if wasExternalTrailingDrag {
+          onExternalTrailingDragSettled?(false)
+        }
       }
     }
 
@@ -7122,6 +7133,7 @@ public final class DrawerPresentationController: UIViewController, UIGestureReco
       }
 
     case .bottom:
+      onTrailingInteractiveHUDAlphaChanged?(1.0, true)
       let peekH = peekBottomHeight()
       let largeH = largeBottomHeight()
       let currentH = bottomVisibleHeight
@@ -7215,7 +7227,21 @@ public final class DrawerPresentationController: UIViewController, UIGestureReco
   }
 
   public func endExternalBottomDockDrag(translationY: CGFloat, velocityY: CGFloat) {
-    guard isExternalDockDragActive, currentAxis == .bottom else { return }
+    guard isExternalDockDragActive else { return }
+    guard currentAxis == .bottom else {
+      isExternalDockDragActive = false
+      appliedIsPresented = false
+      appliedStage = .collapsed
+      passthroughRoot.interceptsTouches = false
+      passthroughRoot.isAnimatingDismiss = false
+      bottomVisibleHeight = 0
+      trailingOpenProgress = 0
+      passthroughRoot.isHidden = true
+      onTrailingInteractiveHUDAlphaChanged?(1.0, true)
+      onBackdropChanged?(currentAxis, 0, false)
+      onExternalDockDragSettled?(.collapsed)
+      return
+    }
     _ = translationY
     isExternalDockDragActive = false
     lastActivityTimestamp = CACurrentMediaTime()
@@ -7328,7 +7354,21 @@ public final class DrawerPresentationController: UIViewController, UIGestureReco
   }
 
   public func endExternalTrailingEdgeDrag(translationX: CGFloat, velocityX: CGFloat) {
-    guard isExternalTrailingDragActive, currentAxis == .trailing else { return }
+    guard isExternalTrailingDragActive else { return }
+    guard currentAxis == .trailing else {
+      isExternalTrailingDragActive = false
+      appliedIsPresented = false
+      appliedStage = .collapsed
+      passthroughRoot.interceptsTouches = false
+      passthroughRoot.isAnimatingDismiss = false
+      bottomVisibleHeight = 0
+      trailingOpenProgress = 0
+      passthroughRoot.isHidden = true
+      onTrailingInteractiveHUDAlphaChanged?(1.0, true)
+      onBackdropChanged?(currentAxis, 0, false)
+      onExternalTrailingDragSettled?(false)
+      return
+    }
     _ = translationX
     isExternalTrailingDragActive = false
     lastActivityTimestamp = CACurrentMediaTime()

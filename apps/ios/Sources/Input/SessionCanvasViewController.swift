@@ -568,6 +568,7 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
   /// soft keyboard down while the bottom bar is already hidden.
   private var wantsSoftKeyboard = false
   private var softKeyboardRaiseAttempts = 0
+  private var keyboardReconcileWorkItem: DispatchWorkItem?
   private static let maxSoftKeyboardRaiseAttempts = 4
   private static let softKeyboardRaiseRetryDelay: TimeInterval = 0.12
 
@@ -941,6 +942,18 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
       name: UIResponder.keyboardDidHideNotification,
       object: nil
     )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleKeyboardWindowOrAppActivation(_:)),
+      name: UIApplication.didBecomeActiveNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleKeyboardWindowOrAppActivation(_:)),
+      name: UIWindow.didBecomeKeyNotification,
+      object: nil
+    )
 
     applyViewport(reason: "viewDidLoad")
 
@@ -1035,6 +1048,8 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
   public override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
     activeTransitionReason = nil
+    keyboardReconcileWorkItem?.cancel()
+    keyboardReconcileWorkItem = nil
     magnifyMomentumDisplayLink.stop()
     pinchSettleKeyframeWorkItem?.cancel()
     pinchSettleKeyframeWorkItem = nil
@@ -1701,10 +1716,14 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
       wantsSoftKeyboard = true
       softKeyboardRaiseAttempts = 0
       raiseSoftKeyboardIfPossible()
+      if view.window != nil {
+        scheduleKeyboardReconciliation(after: 0.85)
+      }
     } else {
       wantsSoftKeyboard = false
       softKeyboardRaiseAttempts = 0
       _ = inputViewProxy.resignFirstResponder()
+      scheduleKeyboardReconciliation(after: 0.45)
       if !keyboardAvoidance.isKeyboardVisible, abs(keyboardAvoidance.currentOffsetY) > 0.01 {
         _ = keyboardAvoidance.updateKeyboardFrame(
           isVisible: false,
@@ -1722,6 +1741,84 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
         applyVideoTransform(duration: 0.24)
       }
     }
+  }
+
+  /// Reconciles orphaned keyboard/avoidance flags when UIKit drops a hide notification, fails an asynchronous raise,
+  /// or returns from a system modal (e.g. Passkey/Face ID/Touch ID sheet) without Veil holding first responder.
+  @discardableResult
+  public func reconcileKeyboardStateIfNeeded(force: Bool = false) -> Bool {
+    guard isViewLoaded else { return false }
+    if inputViewProxy.isFirstResponder {
+      return false
+    }
+    if !force && view.window == nil && wantsSoftKeyboard {
+      return false
+    }
+    if !force && wantsSoftKeyboard && view.window != nil && softKeyboardRaiseAttempts < Self.maxSoftKeyboardRaiseAttempts {
+      return false
+    }
+
+    var didClearAny = false
+    if wantsSoftKeyboard || isSoftKeyboardActive {
+      wantsSoftKeyboard = false
+      softKeyboardRaiseAttempts = 0
+      isSoftKeyboardActive = false
+      onKeyboardStateChanged?(false)
+      didClearAny = true
+    }
+
+    if keyboardAvoidance.isKeyboardVisible
+      || abs(keyboardAvoidance.currentOffsetY) > 0.01
+      || lastReportedKeyboardOverlapHeight > 0.5
+    {
+      let wasSystemVisible = keyboardAvoidance.isKeyboardVisible
+      let previousOffset = keyboardAvoidance.currentOffsetY
+      _ = keyboardAvoidance.updateKeyboardFrame(
+        isVisible: false,
+        keyboardTopY: view.bounds.maxY,
+        keyboardOverlapHeight: 0,
+        textInputState: latestTextInputState,
+        videoContainerFrame: videoContainerView.frame,
+        hostDisplaySize: resolvedHostDisplaySizeForAvoidance(),
+        videoDimensions: videoView.videoDimensions,
+        scaleMode: videoScaleMode,
+        zoomScale: viewportZoomScale,
+        zoomTranslation: viewportZoomTranslation,
+        now: CACurrentMediaTime()
+      )
+      if wasSystemVisible {
+        onSystemKeyboardVisibilityChanged?(false)
+      }
+      reportKeyboardOverlapHeightIfNeeded(0)
+      if abs(keyboardAvoidance.currentOffsetY - previousOffset) > 0.5
+        || abs(videoView.transform.ty - viewportZoomTranslation.y) > 0.5
+      {
+        applyVideoTransform(duration: 0.24)
+      }
+      didClearAny = true
+    }
+
+    return didClearAny
+  }
+
+  private func scheduleKeyboardReconciliation(after delay: TimeInterval) {
+    keyboardReconcileWorkItem?.cancel()
+    let item = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.keyboardReconcileWorkItem = nil
+      _ = self.reconcileKeyboardStateIfNeeded(force: false)
+    }
+    keyboardReconcileWorkItem = item
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+  }
+
+  @objc private func handleKeyboardWindowOrAppActivation(_ notification: Notification) {
+    guard isViewLoaded, let hostWindow = view.window else { return }
+    if let win = notification.object as? UIWindow, win !== hostWindow {
+      return
+    }
+    _ = reconcileKeyboardStateIfNeeded(force: false)
+    scheduleKeyboardReconciliation(after: 0.25)
   }
 
   /// Ensures hardware keyboard events reach Mac even when the soft keyboard stays hidden.
@@ -2076,9 +2173,11 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
     }
     #endif
 
-    // Ignore spurious keyboardWillChangeFrame notifications emitted after our input view has already resigned first responder.
+    // Ignore spurious keyboardWillChangeFrame / keyboardWillShow notifications emitted when our input view
+    // is neither first responder nor actively requested for Veil input (e.g. OS Passkey / AutoFill / transition chrome).
     let allowZeroDurationFallback = (notification.name != UIResponder.keyboardDidHideNotification)
-    if notification.name == UIResponder.keyboardWillChangeFrameNotification,
+    if (notification.name == UIResponder.keyboardWillChangeFrameNotification
+      || notification.name == UIResponder.keyboardWillShowNotification),
        !inputViewProxy.isFirstResponder,
        !isSoftKeyboardActive
     {
@@ -2105,7 +2204,7 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
 
   @objc private func handleKeyboardDidShowNotification(_ notification: Notification) {
     guard isViewLoaded, !isScreenLocked else { return }
-    if (isDrawerPresented || isOverlayPresented) && !inputViewProxy.isFirstResponder && !isSoftKeyboardActive {
+    if !inputViewProxy.isFirstResponder && !isSoftKeyboardActive {
       return
     }
     guard keyboardAvoidance.isKeyboardVisible else { return }
@@ -2596,6 +2695,12 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
       guard let self else { return }
       self.keyboardTransitionGraceUntil = CACurrentMediaTime() + 0.45
       self.isSoftKeyboardActive = visible
+      if visible {
+        self.keyboardReconcileWorkItem?.cancel()
+        self.keyboardReconcileWorkItem = nil
+      } else {
+        self.scheduleKeyboardReconciliation(after: 0.45)
+      }
       self.onKeyboardStateChanged?(visible)
     }
     inputViewProxy.onManualDismiss = { [weak self] in

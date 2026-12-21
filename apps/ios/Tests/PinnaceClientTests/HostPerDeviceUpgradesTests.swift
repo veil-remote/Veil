@@ -2088,4 +2088,279 @@ final class HostPerDeviceUpgradesTests: XCTestCase {
       }
     }
   }
+
+  // MARK: - Both-Sides Landscape HUD Disappearance & Self-Healing Regressions
+
+  @MainActor
+  func testStrayKeyboardWillShowDoesNotHideBothSidesLandscapeHUD() throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    let vc = SessionCanvasViewController()
+    window.rootViewController = vc
+    window.bounds = CGRect(x: 0, y: 0, width: 874, height: 402)
+    window.isHidden = false
+    defer { window.isHidden = true }
+    vc.view.frame = window.bounds
+    vc.view.layoutIfNeeded()
+
+    var systemStates: [Bool] = []
+    vc.onSystemKeyboardVisibilityChanged = { systemStates.append($0) }
+
+    // Stray OS keyboardWillShow / keyboardDidShow while Veil's inputViewProxy is NOT first responder
+    // (e.g. Passkey Touch ID modal, AutoFill bar, or transition chrome) must never flip system keyboard visible.
+    let strayFrame = CGRect(x: 0, y: 210, width: 874, height: 192)
+    NotificationCenter.default.post(
+      name: UIResponder.keyboardWillShowNotification,
+      object: nil,
+      userInfo: [
+        UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: strayFrame),
+        UIResponder.keyboardAnimationDurationUserInfoKey: NSNumber(value: 0.25),
+      ]
+    )
+    NotificationCenter.default.post(
+      name: UIResponder.keyboardDidShowNotification,
+      object: nil,
+      userInfo: [
+        UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: strayFrame),
+        UIResponder.keyboardAnimationDurationUserInfoKey: NSNumber(value: 0.25),
+      ]
+    )
+
+    XCTAssertFalse(vc.isSystemKeyboardVisible)
+    XCTAssertFalse(vc.isAwaitingSoftKeyboard)
+    XCTAssertEqual(vc.keyboardAvoidanceOffsetY, 0, accuracy: 0.01)
+    XCTAssertTrue(systemStates.isEmpty)
+    XCTAssertTrue(
+      SessionBottomBarLayout.isSessionBottomBarVisible(
+        isStreaming: true,
+        isPresentationSettled: true,
+        isScreenLocked: false,
+        hasModalSheet: false,
+        isLibraryDrawerPresented: false,
+        isKeyboardVisible: vc.isSystemKeyboardVisible || vc.isInputFirstResponder || vc.isAwaitingSoftKeyboard,
+        isLandscape: true
+      )
+    )
+  }
+
+  @MainActor
+  func testReconcileKeyboardStateSelfHealsStuckSystemAndPendingKeyboardForLandscapeHUD() throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    let vc = SessionCanvasViewController()
+    window.rootViewController = vc
+    window.bounds = CGRect(x: 0, y: 0, width: 874, height: 402)
+    window.isHidden = false
+    defer { window.isHidden = true }
+    vc.view.frame = window.bounds
+    vc.view.layoutIfNeeded()
+
+    var systemStates: [Bool] = []
+    var keyboardStates: [Bool] = []
+    vc.onSystemKeyboardVisibilityChanged = { systemStates.append($0) }
+    vc.onKeyboardStateChanged = { keyboardStates.append($0) }
+
+    // 1. Stuck system keyboard state when UIKit drops hide notification without Veil holding first responder.
+    vc.handleKeyboardFrameChangeForTesting(
+      endFrameInView: CGRect(x: 0, y: 202, width: 874, height: 200),
+      isHiding: false,
+      duration: 0,
+      now: 1.0
+    )
+    XCTAssertTrue(vc.isSystemKeyboardVisible)
+    XCTAssertFalse(
+      SessionBottomBarLayout.isSessionBottomBarVisible(
+        isStreaming: true,
+        isPresentationSettled: true,
+        isScreenLocked: false,
+        hasModalSheet: false,
+        isLibraryDrawerPresented: false,
+        isKeyboardVisible: vc.isSystemKeyboardVisible,
+        isLandscape: true
+      )
+    )
+
+    systemStates.removeAll()
+    keyboardStates.removeAll()
+    XCTAssertTrue(vc.reconcileKeyboardStateIfNeeded(force: true))
+    XCTAssertFalse(vc.isSystemKeyboardVisible)
+    XCTAssertFalse(vc.isAwaitingSoftKeyboard)
+    XCTAssertEqual(systemStates, [false])
+    XCTAssertTrue(
+      SessionBottomBarLayout.isSessionBottomBarVisible(
+        isStreaming: true,
+        isPresentationSettled: true,
+        isScreenLocked: false,
+        hasModalSheet: false,
+        isLibraryDrawerPresented: false,
+        isKeyboardVisible: vc.isSystemKeyboardVisible || vc.isInputFirstResponder || vc.isAwaitingSoftKeyboard,
+        isLandscape: true
+      )
+    )
+
+    // 2. Stuck soft-keyboard intent when view did not hold first responder clears cleanly on forced reconcile.
+    // Note: without makeKeyAndVisible in unit test host, window is still attached so forced reconcile clears pending state.
+    vc.setSoftKeyboardVisible(true)
+    keyboardStates.removeAll()
+    if !vc.isInputFirstResponder {
+      XCTAssertTrue(vc.reconcileKeyboardStateIfNeeded(force: true))
+      XCTAssertFalse(vc.isAwaitingSoftKeyboard)
+      XCTAssertEqual(keyboardStates, [false])
+    }
+  }
+
+  @MainActor
+  func testDrawerExternalDragAxisFlipRestoresHUDOverlayAlphaAndSettleState() throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    let container = UIView(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+    let hostVC = UIViewController()
+    hostVC.view.addSubview(container)
+    window.rootViewController = hostVC
+    window.bounds = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+    window.isHidden = false
+    defer { window.isHidden = true }
+
+    let drawer = DrawerPresentationController()
+    hostVC.addChild(drawer)
+    drawer.view.frame = container.bounds
+    container.addSubview(drawer.view)
+    drawer.didMove(toParent: hostVC)
+    drawer.traitOverrides.horizontalSizeClass = .compact
+    drawer.traitOverrides.verticalSizeClass = .regular
+    drawer.view.layoutIfNeeded()
+
+    var alphaUpdates: [CGFloat] = []
+    var dockSettles: [DockSheetDetentStage] = []
+    var trailingSettles: [Bool] = []
+    drawer.onTrailingInteractiveHUDAlphaChanged = { alpha, _ in
+      alphaUpdates.append(alpha)
+    }
+    drawer.onExternalDockDragSettled = { stage in
+      dockSettles.append(stage)
+    }
+    drawer.onExternalTrailingDragSettled = { isOpen in
+      trailingSettles.append(isOpen)
+    }
+
+    // 1. Portrait bottom dock drag interrupted by rotation into landscape.
+    drawer.beginExternalBottomDockDrag()
+    _ = drawer.updateExternalBottomDockDrag(translationY: -96)
+    XCTAssertTrue(drawer.isAnyInteractiveDragActiveForHUD)
+
+    alphaUpdates.removeAll()
+    dockSettles.removeAll()
+    drawer.traitOverrides.verticalSizeClass = .compact
+    container.frame = CGRect(x: 0, y: 0, width: 874, height: 402)
+    drawer.view.frame = container.bounds
+    drawer.view.setNeedsLayout()
+    drawer.view.layoutIfNeeded()
+    drawer.endExternalBottomDockDrag(translationY: -96, velocityY: 0)
+
+    XCTAssertFalse(drawer.isAnyInteractiveDragActiveForHUD)
+    XCTAssertEqual(alphaUpdates.last ?? -1, 1.0, accuracy: 0.001)
+    XCTAssertEqual(dockSettles, [.collapsed])
+
+    // 2. Landscape trailing drag interrupted by rotation into portrait.
+    drawer.beginExternalTrailingEdgeDrag()
+    _ = drawer.updateExternalTrailingEdgeDrag(translationX: -120)
+    XCTAssertTrue(drawer.isAnyInteractiveDragActiveForHUD)
+
+    alphaUpdates.removeAll()
+    trailingSettles.removeAll()
+    drawer.traitOverrides.verticalSizeClass = .regular
+    container.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+    drawer.view.frame = container.bounds
+    drawer.view.setNeedsLayout()
+    drawer.view.layoutIfNeeded()
+    drawer.endExternalTrailingEdgeDrag(translationX: -120, velocityX: 0)
+
+    XCTAssertFalse(drawer.isAnyInteractiveDragActiveForHUD)
+    XCTAssertEqual(alphaUpdates.last ?? -1, 1.0, accuracy: 0.001)
+    XCTAssertEqual(trailingSettles, [false])
+  }
+
+  @MainActor
+  func testHUDOverlayControllerIdleUpdateHealsZeroAlphaHiddenAndWindowLevelOnBothSides() throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let hudController = SessionHUDOverlayWindowController()
+    defer { hudController.teardown() }
+
+    let landscapeSize = CGSize(width: 874, height: 402)
+    let interactiveRects = SessionBottomBarLayout.fallbackInteractiveRects(
+      screenSize: landscapeSize,
+      safeAreaBottom: 20,
+      showsTouchBar: true,
+      leadingCutoutInset: 62,
+      trailingCutoutInset: 0,
+      isDrawerPresented: false,
+      islandShortcuts: .default
+    )
+    let islandGeo = try XCTUnwrap(
+      LandscapeIslandShortcutGeometry.resolve(
+        screenSize: landscapeSize,
+        leadingCutoutInset: 62,
+        trailingCutoutInset: 0
+      )
+    )
+    let rightRailGeo = SessionBottomBarLayout.rightRailGeometry(
+      screenHeight: landscapeSize.height,
+      showsTouchBar: true,
+      trailingCutoutInset: 0,
+      isDrawerPresented: false
+    )
+
+    hudController.update(
+      in: scene,
+      isVisible: true,
+      hasActivePopover: false,
+      interactiveRects: interactiveRects,
+      hidesLandscapeSystemChrome: true,
+      isDrawerDragging: false
+    ) { Color.clear }
+
+    let hudWindow = try XCTUnwrap(hudController.window)
+    hudWindow.bounds = CGRect(origin: .zero, size: landscapeSize)
+    hudWindow.layoutIfNeeded()
+
+    // While actively dragging drawer, dockFadeAlpha = 0 must be preserved cleanly.
+    hudController.setDockFadeAlpha(0.0, animated: false)
+    hudController.update(
+      in: scene,
+      isVisible: true,
+      hasActivePopover: false,
+      interactiveRects: interactiveRects,
+      hidesLandscapeSystemChrome: true,
+      isDrawerDragging: true
+    ) { Color.clear }
+    XCTAssertEqual(hudController.debugDockFadeAlpha, 0.0, accuracy: 0.001)
+
+    // Corrupt window/level/hidden state alongside alpha = 0 while idle -> single idle update heals BOTH sides.
+    hudWindow.alpha = 0.0
+    hudWindow.isHidden = true
+    hudWindow.windowLevel = .normal
+    hudWindow.rootViewController?.view.isHidden = true
+
+    hudController.update(
+      in: scene,
+      isVisible: true,
+      hasActivePopover: false,
+      interactiveRects: interactiveRects,
+      hidesLandscapeSystemChrome: true,
+      isDrawerDragging: false
+    ) { Color.clear }
+
+    XCTAssertEqual(hudController.debugDockFadeAlpha, 1.0, accuracy: 0.001)
+    XCTAssertEqual(hudWindow.alpha, 1.0, accuracy: 0.001)
+    XCTAssertFalse(hudWindow.isHidden)
+    XCTAssertFalse(hudWindow.rootViewController?.view.isHidden ?? true)
+    XCTAssertEqual(hudWindow.rootViewController?.view.alpha ?? -1, 1.0, accuracy: 0.001)
+    XCTAssertEqual(hudWindow.windowLevel.rawValue, UIWindow.Level.normal.rawValue + 1, accuracy: 0.001)
+
+    // Both left Dynamic Island shortcut slots and right 4-button rail must hit-test cleanly.
+    XCTAssertNotNil(hudWindow.hitTest(CGPoint(x: islandGeo.topSlotFrame.midX, y: islandGeo.topSlotFrame.midY), with: nil))
+    XCTAssertNotNil(hudWindow.hitTest(CGPoint(x: islandGeo.bottomSlotFrame.midX, y: islandGeo.bottomSlotFrame.midY), with: nil))
+    let moreFrame = rightRailGeo.buttonFrame(at: rightRailGeo.buttonCount - 1, inScreenWidth: landscapeSize.width, isLeading: false)
+    XCTAssertNotNil(hudWindow.hitTest(CGPoint(x: moreFrame.midX, y: moreFrame.midY), with: nil))
+  }
 }
