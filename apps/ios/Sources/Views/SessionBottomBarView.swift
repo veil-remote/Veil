@@ -536,6 +536,7 @@ public final class NativeIslandShortcutControl: UIButton {
     onMenuWillPresent: @escaping () -> Void,
     onMenuDidEnd: @escaping () -> Void
   ) {
+    let menuConfigChanged = (self.slot != slot || self.slotCount != slotCount || self.currentAction != action || self.menu == nil)
     self.slot = slot
     self.slotCount = slotCount
     self.currentAction = action
@@ -545,11 +546,23 @@ public final class NativeIslandShortcutControl: UIButton {
     self.onHighlightChanged = onHighlightChanged
     self.onMenuWillPresent = onMenuWillPresent
     self.onMenuDidEnd = onMenuDidEnd
-    self.isLongPressMenuEnabled = isLongPressMenuEnabled
-    self.accessibilityLabel = action.accessibilityLabel
-    self.accessibilityHint = "长按可更换快捷动作"
-    self.accessibilityIdentifier = slot.buttonAccessibilityIdentifier
-    applyMenuSafely(buildCurrentMenu())
+    if self.isLongPressMenuEnabled != isLongPressMenuEnabled {
+      self.isLongPressMenuEnabled = isLongPressMenuEnabled
+    }
+    let nextLabel = action.accessibilityLabel
+    if self.accessibilityLabel != nextLabel {
+      self.accessibilityLabel = nextLabel
+    }
+    if self.accessibilityHint != "长按可更换快捷动作" {
+      self.accessibilityHint = "长按可更换快捷动作"
+    }
+    let nextID = slot.buttonAccessibilityIdentifier
+    if self.accessibilityIdentifier != nextID {
+      self.accessibilityIdentifier = nextID
+    }
+    if menuConfigChanged {
+      applyMenuSafely(buildCurrentMenu())
+    }
   }
 
   private func buildCurrentMenu() -> UIMenu {
@@ -583,8 +596,26 @@ public final class NativeIslandShortcutControl: UIButton {
   public override func didMoveToWindow() {
     super.didMoveToWindow()
     if window == nil {
-      onHighlightChanged?(false)
-      finishMenuPresentationIfNeeded()
+      let wasPresentedOrNotified = isMenuPresented || didNotifyMenuPresentation
+      let wasHighlighted = isHighlighted
+      isMenuPresented = false
+      didNotifyMenuPresentation = false
+      if let deferred = pendingMenu {
+        pendingMenu = nil
+        menu = deferred
+      }
+      if wasHighlighted || wasPresentedOrNotified {
+        let highlightCallback = onHighlightChanged
+        let endCallback = onMenuDidEnd
+        Task { @MainActor in
+          if wasHighlighted {
+            highlightCallback?(false)
+          }
+          if wasPresentedOrNotified {
+            endCallback?()
+          }
+        }
+      }
     }
   }
 
@@ -620,7 +651,7 @@ public final class NativeIslandShortcutControl: UIButton {
     let capturedOnHighlightChanged = onHighlightChanged
     let finish: @MainActor () -> Void = { [weak self] in
       if let self {
-        self.finishMenuPresentationIfNeeded()
+        self.finishMenuPresentationIfNeeded(rebuildMenu: self.window != nil)
       } else {
         capturedOnHighlightChanged?(false)
         capturedOnMenuDidEnd?()
@@ -637,14 +668,14 @@ public final class NativeIslandShortcutControl: UIButton {
     }
   }
 
-  private func finishMenuPresentationIfNeeded() {
+  private func finishMenuPresentationIfNeeded(rebuildMenu: Bool = true) {
     let shouldNotify = isMenuPresented || didNotifyMenuPresentation
     isMenuPresented = false
     didNotifyMenuPresentation = false
     if let deferred = pendingMenu {
       pendingMenu = nil
       menu = deferred
-    } else {
+    } else if rebuildMenu {
       menu = buildCurrentMenu()
     }
     onHighlightChanged?(false)

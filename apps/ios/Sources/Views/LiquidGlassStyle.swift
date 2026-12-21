@@ -609,9 +609,13 @@ public struct SessionSafeAreaMetrics: Equatable, Sendable {
     guard l > 0 || r > 0 else { return .none }
     switch interfaceOrientation {
     case .landscapeRight:
-      return l > 0 ? .leading : .none
+      if l > 0 { return .leading }
+      if r > 0 { return .trailing }
+      return .none
     case .landscapeLeft:
-      return r > 0 ? .trailing : .none
+      if r > 0 { return .trailing }
+      if l > 0 { return .leading }
+      return .none
     default:
       if l > 0 && r > 0 { return .both }
       if l > 0 { return .leading }
@@ -665,24 +669,46 @@ public struct SessionSafeAreaMetrics: Equatable, Sendable {
 
   @MainActor
   public static func currentInterfaceOrientation() -> UIInterfaceOrientation {
-    primaryApplicationWindowScene()?.interfaceOrientation ?? .unknown
+    primaryApplicationWindowScene()?.effectiveGeometry.interfaceOrientation ?? .unknown
   }
 
   @MainActor
-  public static func currentWindowFallback() -> SessionSafeAreaMetrics {
-    let scene = primaryApplicationWindowScene()
-    let mainWindows = scene?.windows.filter { !($0 is PassthroughHUDWindow) } ?? []
-    let insets = mainWindows.first(where: \.isKeyWindow)?.safeAreaInsets
-      ?? mainWindows.first?.safeAreaInsets
-      ?? scene?.windows.first?.safeAreaInsets
-      ?? .zero
+  public static func fromWindow(
+    _ window: UIWindow?,
+    fallbackScene: UIWindowScene? = nil
+  ) -> SessionSafeAreaMetrics {
+    let scene = window?.windowScene ?? fallbackScene ?? primaryApplicationWindowScene()
+    let orientation = scene?.effectiveGeometry.interfaceOrientation ?? .unknown
+    let insets = window?.safeAreaInsets ?? .zero
     return SessionSafeAreaMetrics(
       topInset: insets.top,
       bottomInset: insets.bottom,
       leadingInset: insets.left,
       trailingInset: insets.right,
-      interfaceOrientation: scene?.interfaceOrientation ?? .unknown
+      interfaceOrientation: orientation
     )
+  }
+
+  @MainActor
+  public static func primaryApplicationWindows(in scene: UIWindowScene?) -> [UIWindow] {
+    guard let scene else { return [] }
+    let visibleNormal = scene.windows.filter {
+      !($0 is PassthroughHUDWindow) && !$0.isHidden && $0.windowLevel == .normal
+    }
+    if !visibleNormal.isEmpty {
+      return visibleNormal
+    }
+    return scene.windows.filter { !($0 is PassthroughHUDWindow) }
+  }
+
+  @MainActor
+  public static func currentWindowFallback() -> SessionSafeAreaMetrics {
+    let scene = primaryApplicationWindowScene()
+    let mainWindows = primaryApplicationWindows(in: scene)
+    let candidateWindow = mainWindows.first(where: \.isKeyWindow)
+      ?? mainWindows.first
+      ?? scene?.windows.first
+    return fromWindow(candidateWindow, fallbackScene: scene)
   }
 
   public var capsuleBottomOffsetFromScreen: CGFloat {

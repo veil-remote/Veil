@@ -88,6 +88,11 @@ fun SideShortcutSlotsOverlay(
         derivedStateOf { !hiddenForDrawer || overlayAlphaState.value > 0.01f }
     }
     var expandedSlot by remember { mutableStateOf<ShortcutSlot?>(null) }
+    androidx.compose.runtime.LaunchedEffect(hiddenForDrawer, config.visibleActiveSlots) {
+        if (hiddenForDrawer || (expandedSlot != null && expandedSlot !in config.visibleActiveSlots)) {
+            expandedSlot = null
+        }
+    }
 
     Box(
         modifier = modifier
@@ -148,6 +153,15 @@ private fun ShortcutSlotButton(
     val offsetY = remember { Animatable(0f) }
     val pressScale = remember { Animatable(1f) }
     val pressAlpha = remember { Animatable(1f) }
+
+    androidx.compose.runtime.LaunchedEffect(hiddenForDrawer) {
+        if (hiddenForDrawer) {
+            pressScale.snapTo(1f)
+            pressAlpha.snapTo(1f)
+            offsetX.snapTo(0f)
+            offsetY.snapTo(0f)
+        }
+    }
 
     val inwardSpanPx = with(density) { 28.dp.toPx() }
     val edgeSpanPx = with(density) { 12.dp.toPx() }

@@ -1002,6 +1002,123 @@ final class HostPerDeviceUpgradesTests: XCTestCase {
     XCTAssertFalse(control.isMenuPresented)
   }
 
+  @MainActor
+  func testRealDeviceAsymmetricCutoutSkewMenuStabilityAndHUDAlphaRecovery() throws {
+    // 1. Asymmetric real-hardware safe areas resolve cleanly and tolerate transient orientation/inset skew.
+    XCTAssertEqual(
+      SessionSafeAreaMetrics.landscapeCutoutSide(interfaceOrientation: .landscapeRight, safeAreaLeading: 62, safeAreaTrailing: 0),
+      .leading
+    )
+    XCTAssertEqual(
+      SessionSafeAreaMetrics.landscapeCutoutSide(interfaceOrientation: .landscapeLeft, safeAreaLeading: 0, safeAreaTrailing: 62),
+      .trailing
+    )
+    // Transient skew during 180-degree flip must fall back to the non-zero physical cutout side instead of `.none`.
+    XCTAssertEqual(
+      SessionSafeAreaMetrics.landscapeCutoutSide(interfaceOrientation: .landscapeLeft, safeAreaLeading: 62, safeAreaTrailing: 0),
+      .leading
+    )
+    XCTAssertEqual(
+      SessionSafeAreaMetrics.landscapeCutoutSide(interfaceOrientation: .landscapeRight, safeAreaLeading: 0, safeAreaTrailing: 62),
+      .trailing
+    )
+    let skewedCutout = SessionSafeAreaMetrics.effectiveLandscapeCutoutInsets(
+      interfaceOrientation: .landscapeLeft,
+      safeAreaLeading: 62,
+      safeAreaTrailing: 0
+    )
+    XCTAssertEqual(skewedCutout.leading, 62, accuracy: 0.001)
+    XCTAssertEqual(skewedCutout.trailing, 0, accuracy: 0.001)
+    XCTAssertNotNil(
+      LandscapeIslandShortcutGeometry.resolve(
+        screenSize: CGSize(width: 874, height: 402),
+        leadingCutoutInset: skewedCutout.leading,
+        trailingCutoutInset: skewedCutout.trailing,
+        isPad: false,
+        isExternalDisplayTrackpadMode: false
+      )
+    )
+    // iPad zero insets still return `.none`.
+    XCTAssertEqual(
+      SessionSafeAreaMetrics.landscapeCutoutSide(interfaceOrientation: .landscapeRight, safeAreaLeading: 0, safeAreaTrailing: 0),
+      .none
+    )
+
+    // 2. NativeIslandShortcutControl preserves identical UIMenu identity across redundant SwiftUI updateUIView calls
+    //    and only rebuilds when slot/slotCount/action changes.
+    let control = NativeIslandShortcutControl(type: .custom)
+    control.configure(
+      slot: .topInner,
+      slotCount: .two,
+      action: .copy,
+      isLongPressMenuEnabled: true,
+      onPrimaryTap: {},
+      onSelectAction: { _ in },
+      onHighlightChanged: { _ in },
+      onMenuWillPresent: {},
+      onMenuDidEnd: {}
+    )
+    let initialMenu = try XCTUnwrap(control.menu)
+    control.configure(
+      slot: .topInner,
+      slotCount: .two,
+      action: .copy,
+      isLongPressMenuEnabled: true,
+      onPrimaryTap: {},
+      onSelectAction: { _ in },
+      onHighlightChanged: { _ in },
+      onMenuWillPresent: {},
+      onMenuDidEnd: {}
+    )
+    XCTAssertTrue(control.menu === initialMenu, "Unchanged config must not churn UIButton.menu")
+    control.configure(
+      slot: .topInner,
+      slotCount: .two,
+      action: .paste,
+      isLongPressMenuEnabled: true,
+      onPrimaryTap: {},
+      onSelectAction: { _ in },
+      onHighlightChanged: { _ in },
+      onMenuWillPresent: {},
+      onMenuDidEnd: {}
+    )
+    XCTAssertFalse(control.menu === initialMenu, "Action change must rebuild UIButton.menu")
+
+    // 3. SessionHUDOverlayWindowController filters HUD windows and recovers alpha cleanly across hide/restore.
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let hudController = SessionHUDOverlayWindowController()
+    defer { hudController.teardown() }
+
+    hudController.update(
+      in: scene,
+      isVisible: true,
+      hasActivePopover: false,
+      interactiveRects: [CGRect(x: 11, y: 80, width: 40, height: 40)]
+    ) {
+      Color.clear
+    }
+    XCTAssertNotNil(hudController.window)
+    XCTAssertFalse(SessionSafeAreaMetrics.primaryApplicationWindows(in: scene).contains { $0 is PassthroughHUDWindow })
+
+    hudController.setDockFadeAlpha(0.0, animated: false)
+    XCTAssertEqual(hudController.window?.rootViewController?.view.alpha ?? -1, 0.0, accuracy: 0.01)
+
+    hudController.update(in: scene, isVisible: false, hasActivePopover: false, interactiveRects: []) {
+      Color.clear
+    }
+    XCTAssertNil(hudController.window)
+
+    hudController.update(
+      in: scene,
+      isVisible: true,
+      hasActivePopover: false,
+      interactiveRects: [CGRect(x: 11, y: 80, width: 40, height: 40)]
+    ) {
+      Color.clear
+    }
+    XCTAssertEqual(hudController.window?.rootViewController?.view.alpha ?? -1, 1.0, accuracy: 0.01)
+  }
+
   // MARK: - 1B. Item 118: Dynamic Island Diagram & Custom Shortcuts
 
   func testCustomMacShortcutModifierOrderKeyLabelsAndProtocolKeysymMapping() {

@@ -1193,7 +1193,7 @@ public final class SessionCanvasViewController: UIViewController, UIGestureRecog
       effectiveReservedBottom = reservedBottomViewportHeight
     }
 
-    let interfaceOrientation = view.window?.windowScene?.interfaceOrientation
+    let interfaceOrientation = view.window?.windowScene?.effectiveGeometry.interfaceOrientation
       ?? SessionSafeAreaMetrics.currentInterfaceOrientation()
     let leftSafe = max(0, baseSafeFrame.minX - view.bounds.minX)
     let rightSafe = max(0, view.bounds.maxX - baseSafeFrame.maxX)

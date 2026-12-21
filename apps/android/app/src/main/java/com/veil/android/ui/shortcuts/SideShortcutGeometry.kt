@@ -181,7 +181,17 @@ fun rememberSideShortcutGeometry(
     val obsRight = cutoutInsetsCompose.getRight(density, layoutDirection)
     val obsTop = cutoutInsetsCompose.getTop(density)
     val obsBottom = cutoutInsetsCompose.getBottom(density)
-    return remember(view, screenW, screenH, density.density, obsLeft, obsRight, obsTop, obsBottom) {
+    val layoutGeneration = remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    androidx.compose.runtime.DisposableEffect(view) {
+        val listener = android.view.View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            layoutGeneration.intValue += 1
+        }
+        view.addOnLayoutChangeListener(listener)
+        onDispose {
+            view.removeOnLayoutChangeListener(listener)
+        }
+    }
+    return remember(view, screenW, screenH, density.density, obsLeft, obsRight, obsTop, obsBottom, layoutGeneration.intValue) {
         val insets = ViewCompat.getRootWindowInsets(view)
         val cutout = insets?.displayCutout
         val wPx = with(density) { screenW.toPx() }

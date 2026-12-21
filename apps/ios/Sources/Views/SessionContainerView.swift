@@ -169,6 +169,11 @@ public struct SessionSystemChromePolicy: Equatable, Sendable {
 private final class PassthroughHUDHostingController: UIHostingController<AnyView> {
   var targetDockFadeAlphaProvider: (() -> CGFloat)?
   private var rotationAlphaAnimator: UIViewPropertyAnimator?
+  private(set) var isAspectRotationFadingOut = false
+
+  var isRotationAlphaTransitionActive: Bool {
+    isAspectRotationFadingOut || rotationAlphaAnimator != nil
+  }
 
   var hidesLandscapeSystemChrome: Bool = false {
     didSet {
@@ -210,6 +215,21 @@ private final class PassthroughHUDHostingController: UIHostingController<AnyView
     super.viewDidAppear(animated)
     setNeedsStatusBarAppearanceUpdate()
     setNeedsUpdateOfHomeIndicatorAutoHidden()
+    reconcileAlphaIfIdle()
+  }
+
+  func cancelRotationAlphaAnimationIfNeeded() {
+    isAspectRotationFadingOut = false
+    rotationAlphaAnimator?.stopAnimation(true)
+    rotationAlphaAnimator = nil
+  }
+
+  func reconcileAlphaIfIdle() {
+    guard !isRotationAlphaTransitionActive else { return }
+    let targetAlpha = targetDockFadeAlphaProvider?() ?? 1.0
+    if abs(view.alpha - targetAlpha) > 0.01 {
+      view.alpha = targetAlpha
+    }
   }
 
   override func viewWillTransition(
@@ -225,8 +245,11 @@ private final class PassthroughHUDHostingController: UIHostingController<AnyView
 
     rotationAlphaAnimator?.stopAnimation(true)
     rotationAlphaAnimator = nil
+    isAspectRotationFadingOut = aspectFlipped
     if aspectFlipped {
       view.alpha = 0
+    } else {
+      view.alpha = targetDockFadeAlphaProvider?() ?? 1.0
     }
 
     coordinator.animate(alongsideTransition: { [weak self] _ in
@@ -235,14 +258,19 @@ private final class PassthroughHUDHostingController: UIHostingController<AnyView
       self.view.layoutIfNeeded()
     }, completion: { [weak self] _ in
       guard let self else { return }
+      self.isAspectRotationFadingOut = false
       let targetAlpha = self.targetDockFadeAlphaProvider?() ?? 1.0
       if aspectFlipped {
         let animator = UIViewPropertyAnimator(duration: 0.16, curve: .easeOut) { [weak self] in
-          self?.view.alpha = targetAlpha
+          self?.view.alpha = self?.targetDockFadeAlphaProvider?() ?? targetAlpha
         }
-        animator.addCompletion { [weak self] _ in
-          if self?.rotationAlphaAnimator === animator {
-            self?.rotationAlphaAnimator = nil
+        animator.addCompletion { [weak self] position in
+          guard let self else { return }
+          if self.rotationAlphaAnimator === animator {
+            self.rotationAlphaAnimator = nil
+          }
+          if position != .end {
+            self.view.alpha = self.targetDockFadeAlphaProvider?() ?? targetAlpha
           }
         }
         self.rotationAlphaAnimator = animator
@@ -293,7 +321,11 @@ public final class SessionHUDOverlayWindowController: NSObject, UIGestureRecogni
     dockFadeAlpha = clamped
     dockFadeAnimator?.stopAnimation(true)
     dockFadeAnimator = nil
-    guard let hostView = hostingController?.view else { return }
+    guard let hosting = hostingController, let hostView = hostingController?.view else { return }
+    if hosting.isAspectRotationFadingOut {
+      return
+    }
+    hosting.cancelRotationAlphaAnimationIfNeeded()
     if animated {
       let timing = DrawerAxis.makeSpringTimingParameters(initialVelocity: .zero)
       let animator = UIViewPropertyAnimator(duration: 0, timingParameters: timing)
@@ -363,6 +395,9 @@ public final class SessionHUDOverlayWindowController: NSObject, UIGestureRecogni
       existingWindow.trailingEdgeTriggerRectInWindow = isLandscapeTrailingEdgePanEnabled ? trailingEdgeTriggerRect : .zero
       if existingWindow.isHidden {
         existingWindow.isHidden = false
+      }
+      if dockFadeAnimator == nil {
+        hosting.reconcileAlphaIfIdle()
       }
       syncPadWindowEdgePanRecognizer(hostWindow: hostWindow)
     } else {
@@ -669,6 +704,101 @@ private struct SessionHUDOverlayWindowBridge<HUDContent: View>: UIViewRepresenta
 
   static func dismantleUIView(_ uiView: HUDSceneAnchorUIView, coordinator: ()) {
     uiView.onWindowChanged = nil
+  }
+}
+
+private final class HostWindowMetricsObserverView: UIView {
+  var onMetricsChanged: ((CGSize, SessionSafeAreaMetrics) -> Void)?
+  private var settleTask: Task<Void, Never>?
+  private var lastEmittedSize: CGSize = .zero
+  private var lastEmittedMetrics: SessionSafeAreaMetrics?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = .clear
+    isOpaque = false
+    isUserInteractionEnabled = false
+    registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self]) { (self: Self, _) in
+      self.emitMetricsIfChanged(scheduleSettle: true)
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  deinit {
+    settleTask?.cancel()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    emitMetricsIfChanged(scheduleSettle: window != nil)
+  }
+
+  override func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    emitMetricsIfChanged(scheduleSettle: true)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    emitMetricsIfChanged(scheduleSettle: false)
+  }
+
+  func scheduleSettleSync() {
+    settleTask?.cancel()
+    settleTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .milliseconds(60))
+      guard !Task.isCancelled, let self else { return }
+      self.emitMetricsIfChanged(scheduleSettle: false)
+      try? await Task.sleep(for: .milliseconds(160))
+      guard !Task.isCancelled else { return }
+      self.emitMetricsIfChanged(scheduleSettle: false)
+    }
+  }
+
+  func emitMetricsIfChanged(scheduleSettle: Bool) {
+    guard let window else {
+      if scheduleSettle {
+        scheduleSettleSync()
+      }
+      return
+    }
+    let size = window.bounds.size.width > 10 && window.bounds.size.height > 10
+      ? window.bounds.size
+      : bounds.size
+    let metrics = SessionSafeAreaMetrics.fromWindow(window, fallbackScene: window.windowScene)
+    let sizeChanged = abs(size.width - lastEmittedSize.width) > 0.5 || abs(size.height - lastEmittedSize.height) > 0.5
+    let metricsChanged = (lastEmittedMetrics != metrics)
+    if sizeChanged || metricsChanged {
+      lastEmittedSize = size
+      lastEmittedMetrics = metrics
+      onMetricsChanged?(size, metrics)
+    }
+    if scheduleSettle {
+      scheduleSettleSync()
+    }
+  }
+}
+
+private struct HostWindowMetricsObserverRepresentable: UIViewRepresentable {
+  let onMetricsChanged: (CGSize, SessionSafeAreaMetrics) -> Void
+
+  func makeUIView(context: Context) -> HostWindowMetricsObserverView {
+    let view = HostWindowMetricsObserverView(frame: .zero)
+    view.onMetricsChanged = onMetricsChanged
+    return view
+  }
+
+  func updateUIView(_ uiView: HostWindowMetricsObserverView, context: Context) {
+    uiView.onMetricsChanged = onMetricsChanged
+    uiView.emitMetricsIfChanged(scheduleSettle: false)
+  }
+
+  static func dismantleUIView(_ uiView: HostWindowMetricsObserverView, coordinator: ()) {
+    uiView.onMetricsChanged = nil
   }
 }
 
@@ -1550,24 +1680,44 @@ public struct SessionContainerView: View {
     return ZStack {
       // Session background outside safe-area video container is strictly solid black.
       GeometryReader { fullProxy in
-        Color.black
-          .onAppear {
-            if fullProxy.size.width > 0, fullProxy.size.height > 0 {
-              containerScreenSize = fullProxy.size
+        ZStack {
+          Color.black
+            .onAppear {
+              if fullProxy.size.width > 0, fullProxy.size.height > 0 {
+                containerScreenSize = fullProxy.size
+              }
+              let fallback = SessionSafeAreaMetrics.currentWindowFallback()
+              if fallback != containerSafeAreaMetrics {
+                containerSafeAreaMetrics = fallback
+              }
             }
-          }
-          .onChange(of: fullProxy.size) { oldSize, fullSize in
-            if fullSize.width > 0, fullSize.height > 0 {
-              containerScreenSize = fullSize
-              if abs(oldSize.width - fullSize.width) > 1 || abs(oldSize.height - fullSize.height) > 1 {
+            .onChange(of: fullProxy.size) { oldSize, fullSize in
+              if fullSize.width > 0, fullSize.height > 0 {
+                containerScreenSize = fullSize
+                if abs(oldSize.width - fullSize.width) > 1 || abs(oldSize.height - fullSize.height) > 1 {
+                  moreButtonAnchorRect = .zero
+                }
+              }
+              let fallback = SessionSafeAreaMetrics.currentWindowFallback()
+              if fallback.topInset > 0 || fallback.bottomInset > 0 || fallback.leadingInset > 0 || fallback.trailingInset > 0 || fallback.interfaceOrientation != containerSafeAreaMetrics.interfaceOrientation {
+                containerSafeAreaMetrics = fallback
+              }
+            }
+
+          HostWindowMetricsObserverRepresentable { windowSize, metrics in
+            if windowSize.width > 10, windowSize.height > 10 {
+              if abs(containerScreenSize.width - windowSize.width) > 0.5 || abs(containerScreenSize.height - windowSize.height) > 0.5 {
+                containerScreenSize = windowSize
                 moreButtonAnchorRect = .zero
               }
             }
-            let fallback = SessionSafeAreaMetrics.currentWindowFallback()
-            if fallback.topInset > 0 || fallback.bottomInset > 0 || fallback.leadingInset > 0 || fallback.trailingInset > 0 {
-              containerSafeAreaMetrics = fallback
+            if containerSafeAreaMetrics != metrics {
+              containerSafeAreaMetrics = metrics
             }
           }
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+        }
       }
       .ignoresSafeArea()
 
@@ -1880,6 +2030,18 @@ public struct SessionContainerView: View {
         )
         .frame(width: 0, height: 0)
         .allowsHitTesting(false)
+        .onChange(of: isHUDOverlayVisible) { _, visible in
+          if !visible {
+            railInteractiveRects = []
+            bottomBarRect = .zero
+            leadingRailRect = .zero
+            popoverRect = .zero
+            moreButtonAnchorRect = .zero
+            if isNativeMenuPresented {
+              isNativeMenuPresented = false
+            }
+          }
+        }
 
         // M5-12 Item 3: Center-lower system UIVisualEffectView + UIActivityIndicatorView post-menu-action loading HUD
         VStack {
@@ -2004,6 +2166,12 @@ public struct SessionContainerView: View {
         }
       }
       .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+        let fallback = SessionSafeAreaMetrics.currentWindowFallback()
+        if fallback != containerSafeAreaMetrics {
+          containerSafeAreaMetrics = fallback
+        }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
         let fallback = SessionSafeAreaMetrics.currentWindowFallback()
         if fallback != containerSafeAreaMetrics {
           containerSafeAreaMetrics = fallback
