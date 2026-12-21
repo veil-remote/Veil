@@ -7423,23 +7423,15 @@ public final class PinnaceSessionClient {
     let directoryPriorityRank: Int
   }
 
-  /// Deterministically deduplicates redundant app entries (e.g. duplicate `/Applications` + `~/Applications` + alias/wrapper
-  /// bundles with the same display name such as 「百度网盘」) while preserving distinct apps and original winning paths.
-  public static func deduplicateLauncherContents(
-    _ contents: LauncherContents,
-    iconCache: LauncherIconCache? = nil,
-    hostKey: String? = nil
-  ) -> LauncherContents {
-    let runningPaths = Set(
-      contents.windows.compactMap { win -> String? in
-        guard let path = win.appPath, !path.isEmpty else { return nil }
-        return canonicalAppPath(path)
-      }
-    ).union(contents.dock.filter(\.isRunning).map { canonicalAppPath($0.path) })
-
-    let resolvedHostKey = hostKey ?? ""
+  @MainActor
+  private struct LauncherDeduplicator {
+    let runningPaths: Set<String>
+    let iconCache: LauncherIconCache?
+    let resolvedHostKey: String
     var iconBytesByCanonicalPath: [String: Data] = [:]
-    func cachedIconBytes(forRawPath rawPath: String, canonical: String) -> Data? {
+    var clusters: [DeduplicationCandidate] = []
+
+    mutating func cachedIconBytes(forRawPath rawPath: String, canonical: String) -> Data? {
       if let hit = iconBytesByCanonicalPath[canonical] {
         return hit
       }
@@ -7461,24 +7453,24 @@ public final class PinnaceSessionClient {
       dockBadge: String?,
       extraRunning: Bool
     ) -> DeduplicationCandidate {
-      let canonical = canonicalAppPath(rawPath)
+      let canonical = PinnaceSessionClient.canonicalAppPath(rawPath)
       let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-      let resolvedName = trimmedName.isEmpty ? bundleBaseName(forPath: rawPath) : trimmedName
+      let resolvedName = trimmedName.isEmpty ? PinnaceSessionClient.bundleBaseName(forPath: rawPath) : trimmedName
       let resolvedFileName = fileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        ? bundleBaseName(forPath: rawPath)
+        ? PinnaceSessionClient.bundleBaseName(forPath: rawPath)
         : fileName.trimmingCharacters(in: .whitespacesAndNewlines)
       return DeduplicationCandidate(
         rawPath: rawPath,
         canonicalPath: canonical,
         name: resolvedName,
-        normalizedName: normalizedAppDisplayName(resolvedName),
+        normalizedName: PinnaceSessionClient.normalizedAppDisplayName(resolvedName),
         fileName: resolvedFileName,
-        bundleToken: normalizedBundleToken(fileName: resolvedFileName, path: rawPath),
+        bundleToken: PinnaceSessionClient.normalizedBundleToken(fileName: resolvedFileName, path: rawPath),
         isRunning: extraRunning || runningPaths.contains(canonical),
         isInDock: isInDock,
         dockOrder: dockOrder,
         dockBadge: dockBadge,
-        directoryPriorityRank: directoryPriorityRank(canonicalPath: canonical)
+        directoryPriorityRank: PinnaceSessionClient.directoryPriorityRank(canonicalPath: canonical)
       )
     }
 
@@ -7494,7 +7486,7 @@ public final class PinnaceSessionClient {
       return lhs.canonicalPath < rhs.canonicalPath
     }
 
-    func areSameApp(_ lhs: DeduplicationCandidate, _ rhs: DeduplicationCandidate) -> Bool {
+    mutating func areSameApp(_ lhs: DeduplicationCandidate, _ rhs: DeduplicationCandidate) -> Bool {
       if lhs.canonicalPath == rhs.canonicalPath {
         return true
       }
@@ -7511,8 +7503,8 @@ public final class PinnaceSessionClient {
           return true
         }
       }
-      if normalizedAppDisplayName(lhs.fileName) == lhs.normalizedName
-        || normalizedAppDisplayName(rhs.fileName) == rhs.normalizedName
+      if PinnaceSessionClient.normalizedAppDisplayName(lhs.fileName) == lhs.normalizedName
+        || PinnaceSessionClient.normalizedAppDisplayName(rhs.fileName) == rhs.normalizedName
       {
         return true
       }
@@ -7538,11 +7530,16 @@ public final class PinnaceSessionClient {
       return false
     }
 
-    var clusters: [DeduplicationCandidate] = []
-    clusters.reserveCapacity(contents.dock.count + contents.apps.count)
-
-    func mergeIntoClusters(_ incoming: DeduplicationCandidate) {
-      if let matchIndex = clusters.firstIndex(where: { areSameApp($0, incoming) }) {
+    mutating func mergeIntoClusters(_ incoming: DeduplicationCandidate) {
+      var matchIndex: Int?
+      for idx in clusters.indices {
+        let candidate = clusters[idx]
+        if areSameApp(candidate, incoming) {
+          matchIndex = idx
+          break
+        }
+      }
+      if let matchIndex {
         let existing = clusters[matchIndex]
         let winner = isBetterCandidate(incoming, than: existing) ? incoming : existing
         let loser = isBetterCandidate(incoming, than: existing) ? existing : incoming
@@ -7558,9 +7555,9 @@ public final class PinnaceSessionClient {
           rawPath: winner.rawPath,
           canonicalPath: winner.canonicalPath,
           name: mergedName,
-          normalizedName: normalizedAppDisplayName(mergedName),
+          normalizedName: PinnaceSessionClient.normalizedAppDisplayName(mergedName),
           fileName: mergedFileName,
-          bundleToken: normalizedBundleToken(fileName: mergedFileName, path: winner.rawPath),
+          bundleToken: PinnaceSessionClient.normalizedBundleToken(fileName: mergedFileName, path: winner.rawPath),
           isRunning: existing.isRunning || incoming.isRunning,
           isInDock: existing.isInDock || incoming.isInDock,
           dockOrder: mergedDockOrder,
@@ -7571,11 +7568,33 @@ public final class PinnaceSessionClient {
         clusters.append(incoming)
       }
     }
+  }
+
+  /// Deterministically deduplicates redundant app entries (e.g. duplicate `/Applications` + `~/Applications` + alias/wrapper
+  /// bundles with the same display name such as 「百度网盘」) while preserving distinct apps and original winning paths.
+  public static func deduplicateLauncherContents(
+    _ contents: LauncherContents,
+    iconCache: LauncherIconCache? = nil,
+    hostKey: String? = nil
+  ) -> LauncherContents {
+    let runningPaths = Set(
+      contents.windows.compactMap { win -> String? in
+        guard let path = win.appPath, !path.isEmpty else { return nil }
+        return canonicalAppPath(path)
+      }
+    ).union(contents.dock.filter(\.isRunning).map { canonicalAppPath($0.path) })
+
+    var deduplicator = LauncherDeduplicator(
+      runningPaths: runningPaths,
+      iconCache: iconCache,
+      resolvedHostKey: hostKey ?? ""
+    )
+    deduplicator.clusters.reserveCapacity(contents.dock.count + contents.apps.count)
 
     for (index, dock) in contents.dock.enumerated() {
       guard !dock.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-      mergeIntoClusters(
-        makeCandidate(
+      deduplicator.mergeIntoClusters(
+        deduplicator.makeCandidate(
           rawPath: dock.path,
           name: dock.name,
           fileName: bundleBaseName(forPath: dock.path),
@@ -7589,8 +7608,8 @@ public final class PinnaceSessionClient {
 
     for app in contents.apps {
       guard !app.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-      mergeIntoClusters(
-        makeCandidate(
+      deduplicator.mergeIntoClusters(
+        deduplicator.makeCandidate(
           rawPath: app.path,
           name: app.name,
           fileName: app.fileName,
@@ -7602,7 +7621,7 @@ public final class PinnaceSessionClient {
       )
     }
 
-    let dedupedDock: [DockApp] = clusters
+    let dedupedDock: [DockApp] = deduplicator.clusters
       .filter { $0.isInDock && $0.dockOrder != nil }
       .sorted { ($0.dockOrder ?? 0) < ($1.dockOrder ?? 0) }
       .map { entry in
@@ -7614,7 +7633,7 @@ public final class PinnaceSessionClient {
         )
       }
 
-    let dedupedApps: [LauncherApp] = clusters
+    let dedupedApps: [LauncherApp] = deduplicator.clusters
       .map { entry in
         LauncherApp(
           path: entry.rawPath,
