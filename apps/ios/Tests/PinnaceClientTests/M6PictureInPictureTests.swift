@@ -944,6 +944,94 @@ final class M6PictureInPictureCoordinatorTests: XCTestCase {
 
     XCTAssertGreaterThan(env.fake.invalidatePlaybackStateCount, baselineCount)
   }
+
+  func testReturningFromPiPReconcilesSilentlyStoppedAudioEngineAndDeactivatedSession() throws {
+    let env = try makeEnv()
+    defer { env.coordinator.teardown() }
+    env.session.setStateForTesting(.streaming, activeHostKey: "mac-m6")
+
+    NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: nil)
+    env.fake.simulateWillStart()
+    env.fake.simulateBegan()
+    XCTAssertEqual(env.audio.activateCount, 1)
+    XCTAssertEqual(env.renderer.startCount, 1)
+    XCTAssertTrue(env.renderer.isRunning)
+
+    // Simulate long PiP where iOS silently tears down AVAudioEngine and deactivates AVAudioSession
+    // without delivering an explicit interruption notification.
+    env.renderer.isRunning = false
+    env.audio.isActive = false
+
+    env.fake.simulateWillStop()
+    env.fake.simulateEnded(restored: true)
+    NotificationCenter.default.post(name: UIScene.willEnterForegroundNotification, object: nil)
+    NotificationCenter.default.post(name: UIScene.didActivateNotification, object: nil)
+    env.fake.simulateDidStop()
+
+    XCTAssertTrue(env.audio.isActive, "AVAudioSession must be re-activated when returning from PiP")
+    XCTAssertGreaterThanOrEqual(env.audio.activateCount, 2)
+    XCTAssertTrue(env.renderer.isRunning, "AVAudioEngine must restart on return from PiP")
+    XCTAssertGreaterThanOrEqual(env.renderer.startCount, 2)
+    XCTAssertTrue(env.coordinator.machine.state.isAudioPlaying)
+  }
+
+  func testPiPEngineConfigChangeFailureRecoversWhenReturningFromPiPToForeground() throws {
+    let env = try makeEnv()
+    defer { env.coordinator.teardown() }
+    env.session.setStateForTesting(.streaming, activeHostKey: "mac-m6")
+
+    NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: nil)
+    env.fake.simulateWillStart()
+    env.fake.simulateBegan()
+    XCTAssertEqual(env.renderer.startCount, 1)
+
+    // Simulate AVAudioEngineConfigurationChange firing while AVAudioSession is temporarily unavailable in PiP,
+    // which previously wedged SessionAudioPlayer in `.failed` permanently.
+    env.renderer.failStart = true
+    env.renderer.isRunning = false
+    env.renderer.onConfigurationChange?()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+    XCTAssertFalse(env.renderer.isRunning)
+
+    // Audio route/session is usable again as the user returns to the app.
+    env.renderer.failStart = false
+    env.fake.simulateWillStop()
+    env.fake.simulateEnded(restored: true)
+    NotificationCenter.default.post(name: UIScene.willEnterForegroundNotification, object: nil)
+    NotificationCenter.default.post(name: UIScene.didActivateNotification, object: nil)
+    env.fake.simulateDidStop()
+
+    XCTAssertTrue(env.audio.isActive)
+    XCTAssertTrue(env.renderer.isRunning)
+    XCTAssertGreaterThanOrEqual(env.renderer.startCount, 2)
+    XCTAssertTrue(env.coordinator.machine.state.isAudioPlaying)
+  }
+
+  func testDelayedAVKitPiPStopDisruptionIsHealedOnDidStopPictureInPicture() throws {
+    let env = try makeEnv()
+    defer { env.coordinator.teardown() }
+    env.session.setStateForTesting(.streaming, activeHostKey: "mac-m6")
+
+    NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: nil)
+    env.fake.simulateWillStart()
+    env.fake.simulateBegan()
+
+    // Foreground notifications arrive BEFORE AVKit finishes tearing down the PiP session.
+    NotificationCenter.default.post(name: UIScene.willEnterForegroundNotification, object: nil)
+    NotificationCenter.default.post(name: UIScene.didActivateNotification, object: nil)
+    XCTAssertTrue(env.renderer.isRunning)
+
+    // AVKit PiP teardown kills the audio engine / deactivates session right as didStop fires.
+    env.audio.isActive = false
+    env.renderer.isRunning = false
+    env.fake.simulateWillStop()
+    env.fake.simulateEnded(restored: false)
+    env.fake.simulateDidStop()
+
+    XCTAssertTrue(env.audio.isActive, "didStopPictureInPicture must reconcile audio session")
+    XCTAssertTrue(env.renderer.isRunning, "didStopPictureInPicture must restart stopped audio engine")
+    XCTAssertTrue(env.coordinator.machine.state.isAudioPlaying)
+  }
 }
 
 // MARK: - Presenter

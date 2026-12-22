@@ -133,6 +133,7 @@ final class FakeAudioSession: AudioSessionManaging, @unchecked Sendable {
   var failActivation = false
   var onInterruption: ((AudioSessionInterruptionEvent) -> Void)?
   var onRouteChange: (() -> Void)?
+  var onMediaServicesWereReset: (() -> Void)?
 
   func activateForPlayback() throws {
     if failActivation { throw NSError(domain: "FakeAudioSession", code: -50) }
@@ -153,6 +154,7 @@ final class FakeRenderer: AudioRendering, @unchecked Sendable {
   var onConfigurationChange: (() -> Void)?
   var startCount = 0
   var stopCount = 0
+  var rebuildCount = 0
   var scheduledFrames: [AVAudioFrameCount] = []
   var scheduledSampleRates: [Double] = []
   var failStart = false
@@ -166,6 +168,11 @@ final class FakeRenderer: AudioRendering, @unchecked Sendable {
 
   func stop() {
     stopCount += 1
+    isRunning = false
+  }
+
+  func rebuildAfterMediaServicesReset() {
+    rebuildCount += 1
     isRunning = false
   }
 
@@ -378,6 +385,22 @@ final class M6SessionAudioPlayerTests: XCTestCase {
     XCTAssertEqual(renderer.startCount, 2)
     XCTAssertEqual(player.state, .playing)
   }
+
+  func testStartRestartsSilentlyStoppedRendererWhileStateIsPlaying() {
+    let renderer = FakeRenderer()
+    let player = SessionAudioPlayer(renderer: renderer)
+    XCTAssertTrue(player.start())
+    XCTAssertEqual(renderer.startCount, 1)
+    XCTAssertTrue(renderer.isRunning)
+
+    // Simulate CoreAudio / iOS silently stopping AVAudioEngine in background or PiP.
+    renderer.isRunning = false
+
+    XCTAssertTrue(player.start())
+    XCTAssertEqual(renderer.startCount, 2, "start() must restart a dead renderer even if _state was .playing")
+    XCTAssertTrue(renderer.isRunning)
+    XCTAssertEqual(player.state, .playing)
+  }
 }
 
 // MARK: - Lifecycle machine
@@ -552,6 +575,25 @@ final class M6SessionLifecycleMachineTests: XCTestCase {
     XCTAssertEqual(SessionTransportPhase(state: .reconnecting(attempt: 2, reason: "network")), .reconnecting)
     XCTAssertEqual(SessionTransportPhase(state: .failed(message: "nope")), .failed)
   }
+
+  func testAudioMediaServicesWereResetRestartsOnlyWhenWanted() {
+    var active = SessionLifecycleMachine(initial: streamingState(scene: .background))
+    active.sync { $0.isAudioSessionActive = true; $0.isAudioPlaying = true; $0.isAudioInterrupted = true }
+
+    let activeEffects = active.handle(.audioMediaServicesWereReset)
+    XCTAssertTrue(activeEffects.contains(.stopAudioPlayback))
+    XCTAssertTrue(activeEffects.contains(.activateAudioSession))
+    XCTAssertTrue(activeEffects.contains(.startAudioPlayback))
+    XCTAssertTrue(active.state.isAudioSessionActive)
+    XCTAssertTrue(active.state.isAudioPlaying)
+
+    var muted = SessionLifecycleMachine(initial: streamingState(scene: .background, muted: true))
+    let mutedEffects = muted.handle(.audioMediaServicesWereReset)
+    XCTAssertTrue(mutedEffects.contains(.stopAudioPlayback))
+    XCTAssertFalse(mutedEffects.contains(.activateAudioSession))
+    XCTAssertFalse(mutedEffects.contains(.startAudioPlayback))
+    XCTAssertFalse(muted.wantsAudio)
+  }
 }
 
 // MARK: - Coordinator wiring
@@ -670,5 +712,155 @@ final class M6SessionLifecycleCoordinatorTests: XCTestCase {
       RunLoop.current.run(until: Date().addingTimeInterval(0.02))
     }
     XCTAssertEqual(env.renderer.scheduledFrames, [480])
+  }
+
+  func testBackgroundInterruptionWithoutEndedNotificationRecoversWhenReturningToForeground() throws {
+    let env = try makeCoordinator()
+    defer { env.coordinator.teardown() }
+    env.session.setStateForTesting(.streaming, activeHostKey: "mac-m6")
+
+    NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: nil)
+    XCTAssertEqual(env.fake.activateCount, 1)
+    XCTAssertEqual(env.renderer.startCount, 1)
+
+    // Interruption begins in background, and iOS drops/never delivers `.ended` before the user returns.
+    env.fake.onInterruption?(.began)
+    XCTAssertTrue(env.coordinator.machine.state.isAudioInterrupted)
+    XCTAssertFalse(env.coordinator.machine.state.isAudioPlaying)
+    XCTAssertFalse(env.renderer.isRunning)
+
+    NotificationCenter.default.post(name: UIScene.willEnterForegroundNotification, object: nil)
+    NotificationCenter.default.post(name: UIScene.didActivateNotification, object: nil)
+
+    XCTAssertFalse(env.coordinator.machine.state.isAudioInterrupted)
+    XCTAssertTrue(env.coordinator.wantsAudio)
+    XCTAssertTrue(env.fake.isActive)
+    XCTAssertTrue(env.renderer.isRunning)
+    XCTAssertTrue(env.coordinator.machine.state.isAudioPlaying)
+  }
+
+  func testSessionActivationFailureKeepsAudioPlayingFalseAndRetriesOnForeground() throws {
+    let env = try makeCoordinator()
+    defer { env.coordinator.teardown() }
+    env.fake.failActivation = true
+    env.session.setStateForTesting(.streaming, activeHostKey: "mac-m6")
+
+    XCTAssertFalse(env.fake.isActive)
+    XCTAssertFalse(env.renderer.isRunning)
+    XCTAssertFalse(env.coordinator.machine.state.isAudioSessionActive)
+    XCTAssertFalse(env.coordinator.machine.state.isAudioPlaying)
+
+    // Foreground recovery retries once the audio session becomes available.
+    env.fake.failActivation = false
+    NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: nil)
+    NotificationCenter.default.post(name: UIScene.willEnterForegroundNotification, object: nil)
+    NotificationCenter.default.post(name: UIScene.didActivateNotification, object: nil)
+
+    XCTAssertTrue(env.fake.isActive)
+    XCTAssertTrue(env.renderer.isRunning)
+    XCTAssertTrue(env.coordinator.machine.state.isAudioPlaying)
+  }
+
+  func testMutedSessionNeverActivatesOrRecoversAudioAcrossForegroundAndInterruptions() throws {
+    let env = try makeCoordinator(muted: true)
+    defer { env.coordinator.teardown() }
+    env.session.setStateForTesting(.streaming, activeHostKey: "mac-m6")
+
+    NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: nil)
+    env.fake.onInterruption?(.began)
+    NotificationCenter.default.post(name: UIScene.willEnterForegroundNotification, object: nil)
+    NotificationCenter.default.post(name: UIScene.didActivateNotification, object: nil)
+    env.fake.onInterruption?(.ended(shouldResume: true))
+    env.fake.onRouteChange?()
+    env.renderer.onConfigurationChange?()
+
+    let packet = try XCTUnwrap(try TestAudioEncoder.packets(count: 1).first)
+    env.session.onAudioPacket?(packet)
+    env.session.onAudioPacket?(Data())
+    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+
+    XCTAssertEqual(env.fake.activateCount, 0)
+    XCTAssertEqual(env.renderer.startCount, 0)
+    XCTAssertFalse(env.coordinator.wantsAudio)
+    XCTAssertFalse(env.coordinator.machine.state.isAudioPlaying)
+  }
+
+  func testMediaServicesWereResetRebuildsEngineReactivatesSessionAndResumesAudio() throws {
+    let env = try makeCoordinator()
+    defer { env.coordinator.teardown() }
+    env.session.setStateForTesting(.streaming, activeHostKey: "mac-m6")
+
+    NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: nil)
+    XCTAssertEqual(env.fake.activateCount, 1)
+    XCTAssertEqual(env.renderer.startCount, 1)
+
+    env.fake.isActive = false
+    env.renderer.isRunning = false
+    env.fake.onMediaServicesWereReset?()
+
+    XCTAssertEqual(env.renderer.rebuildCount, 1)
+    XCTAssertGreaterThanOrEqual(env.fake.activateCount, 2)
+    XCTAssertTrue(env.fake.isActive)
+    XCTAssertGreaterThanOrEqual(env.renderer.startCount, 2)
+    XCTAssertTrue(env.renderer.isRunning)
+    XCTAssertTrue(env.coordinator.machine.state.isAudioPlaying)
+  }
+
+  func testPacketArrivalHealsSilentlyStoppedRendererWhenStreamingAndUnmuted() throws {
+    let env = try makeCoordinator()
+    defer { env.coordinator.teardown() }
+    env.session.setStateForTesting(.streaming, activeHostKey: "mac-m6")
+
+    NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: nil)
+    XCTAssertEqual(env.renderer.startCount, 1)
+
+    // Audio engine stops silently while in background/PiP; next incoming packet triggers self-healing.
+    env.renderer.isRunning = false
+    env.fake.isActive = false
+
+    let packet = try XCTUnwrap(try TestAudioEncoder.packets(count: 1).first)
+    env.session.onAudioPacket?(packet)
+
+    let deadline = Date().addingTimeInterval(2)
+    while (!env.renderer.isRunning || env.renderer.startCount < 2) && Date() < deadline {
+      RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+    }
+
+    XCTAssertTrue(env.fake.isActive)
+    XCTAssertTrue(env.renderer.isRunning)
+    XCTAssertGreaterThanOrEqual(env.renderer.startCount, 2)
+    XCTAssertTrue(env.coordinator.machine.state.isAudioPlaying)
+
+    env.session.onAudioPacket?(packet)
+    env.session.onAudioPacket?(Data())
+    let decodeDeadline = Date().addingTimeInterval(2)
+    while env.renderer.scheduledFrames.isEmpty && Date() < decodeDeadline {
+      RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+    }
+    XCTAssertFalse(env.renderer.scheduledFrames.isEmpty)
+  }
+
+  func testSystemAudioSessionForwardsMediaServicesResetAndForceReactivatesStaleCache() {
+    let center = NotificationCenter()
+    let systemSession = SystemAudioSession(session: .sharedInstance(), center: center)
+    let controller = AudioSessionController(session: systemSession)
+    var resetCalls = 0
+    controller.onMediaServicesWereReset = {
+      resetCalls += 1
+    }
+
+    center.post(name: AVAudioSession.mediaServicesWereResetNotification, object: AVAudioSession.sharedInstance())
+    XCTAssertEqual(resetCalls, 1)
+    XCTAssertFalse(controller.isActive)
+
+    let fake = FakeAudioSession()
+    let fakeController = AudioSessionController(session: fake)
+    XCTAssertTrue(fakeController.activateIfNeeded())
+    XCTAssertEqual(fake.activateCount, 1)
+    // Simulate iOS deactivating session without telling AudioSessionController.
+    fake.isActive = false
+    XCTAssertTrue(fakeController.activateIfNeeded(force: true))
+    XCTAssertEqual(fake.activateCount, 2)
+    XCTAssertTrue(fake.isActive)
   }
 }

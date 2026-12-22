@@ -34,6 +34,7 @@ final class SessionLifecycleCoordinator {
   private var sceneObservers: [NSObjectProtocol] = []
   private var isStarted = false
   private var foregroundReconcileTask: Task<Void, Never>?
+  private var audioRecoveryRetryTask: Task<Void, Never>?
 
   init(
     session: PinnaceSessionClient,
@@ -48,6 +49,7 @@ final class SessionLifecycleCoordinator {
     self.player = player
     self.pictureInPicture = pictureInPicture
     let muted = session.audioMuted
+    player.isMuted = muted
     let transport = SessionTransportPhase(state: session.state)
     let pipActive = pictureInPicture?.isActive ?? false
     let pipPossible = pictureInPicture?.isPossible ?? false
@@ -164,6 +166,18 @@ final class SessionLifecycleCoordinator {
         self.handle(.audioRouteChanged)
       }
     }
+    audioSession.onMediaServicesWereReset = { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self, self.isStarted else { return }
+        self.player.handleMediaServicesWereReset()
+        self.handle(.audioMediaServicesWereReset)
+        self.reconcileAudioPlaybackIfNeeded(reason: "media-services-reset", forceSessionReassertion: true)
+      }
+    }
+    player.onPlaybackNeedsRecovery = { [weak self] in
+      guard let self, self.isStarted else { return }
+      self.reconcileAudioPlaybackIfNeeded(reason: "player-recovery", forceSessionReassertion: true)
+    }
 
     session?.onAudioPacket = { [player] payload in
       player.enqueue(packet: payload)
@@ -197,7 +211,9 @@ final class SessionLifecycleCoordinator {
       }
     }
     session?.onAudioMuteChanged = { [weak self] muted in
-      self?.handle(.muteChanged(muted))
+      guard let self else { return }
+      self.player.isMuted = muted
+      self.handle(.muteChanged(muted))
     }
     videoView?.onRecoveryFrameEnqueued = { [weak self] in
       guard let self, self.isStarted else { return }
@@ -233,8 +249,11 @@ final class SessionLifecycleCoordinator {
       self.onPictureInPicturePossibilityChanged?(possible)
       self.handle(.pictureInPicturePossibleChanged(possible))
     }
-    pictureInPicture.onPlaybackPausedChanged = { paused in
+    pictureInPicture.onPlaybackPausedChanged = { [weak self] paused in
       lifecycleLog.notice("[pip] playback paused=\(paused, privacy: .public)")
+      if !paused {
+        self?.reconcileAudioPlaybackIfNeeded(reason: "pip-playback-resumed", forceSessionReassertion: true)
+      }
     }
     pictureInPicture.onFailedToStart = { [weak self] message in
       lifecycleLog.notice("[pip] Picture in Picture failed to start: \(message, privacy: .public)")
@@ -259,12 +278,16 @@ final class SessionLifecycleCoordinator {
     isStarted = false
     foregroundReconcileTask?.cancel()
     foregroundReconcileTask = nil
+    audioRecoveryRetryTask?.cancel()
+    audioRecoveryRetryTask = nil
     for observer in sceneObservers {
       NotificationCenter.default.removeObserver(observer)
     }
     sceneObservers.removeAll()
     audioSession.onInterruption = nil
     audioSession.onRouteChange = nil
+    audioSession.onMediaServicesWereReset = nil
+    player.onPlaybackNeedsRecovery = nil
     session?.onStateChanged = nil
     session?.onAudioMuteChanged = nil
     session?.onAudioPacket = nil
@@ -293,12 +316,15 @@ final class SessionLifecycleCoordinator {
     case UIScene.didEnterBackgroundNotification:
       foregroundReconcileTask?.cancel()
       foregroundReconcileTask = nil
+      audioRecoveryRetryTask?.cancel()
+      audioRecoveryRetryTask = nil
       handle(.scenePhaseChanged(.background))
     case UIScene.willEnterForegroundNotification:
       handle(.scenePhaseChanged(.active))
+      reconcileAudioPlaybackIfNeeded(reason: "willEnterForeground", forceSessionReassertion: false)
     case UIScene.didActivateNotification:
       handle(.scenePhaseChanged(.active))
-      reconcileActiveForegroundState()
+      reconcileActiveForegroundState(forceAudioSessionReassertion: true)
       scheduleForegroundReconciliation()
     default:
       break
@@ -329,7 +355,7 @@ final class SessionLifecycleCoordinator {
     return true
   }
 
-  private func reconcileActiveForegroundState() {
+  private func reconcileActiveForegroundState(forceAudioSessionReassertion: Bool = false) {
     guard isStarted, machine.state.scene == .active else { return }
     onSuppressViewportReconfigurationMask?()
     if let pictureInPicture,
@@ -347,6 +373,10 @@ final class SessionLifecycleCoordinator {
       machine.sync { $0.isVideoSuspended = false }
       videoView?.resumeAfterBackground(forceKeyframe: true)
     }
+    reconcileAudioPlaybackIfNeeded(
+      reason: "foreground-reconcile",
+      forceSessionReassertion: forceAudioSessionReassertion
+    )
   }
 
   private func scheduleForegroundReconciliation() {
@@ -355,9 +385,103 @@ final class SessionLifecycleCoordinator {
       for delayMs in [250, 650] {
         try? await Task.sleep(for: .milliseconds(delayMs))
         guard !Task.isCancelled, let self, self.isStarted, self.machine.state.scene == .active else { return }
-        self.reconcileActiveForegroundState()
+        self.reconcileActiveForegroundState(forceAudioSessionReassertion: false)
       }
     }
+  }
+
+  private func scheduleAudioRecoveryRetryIfNeeded(reason: String) {
+    guard isStarted, machine.wantsAudio else { return }
+    audioRecoveryRetryTask?.cancel()
+    audioRecoveryRetryTask = Task { @MainActor [weak self] in
+      for delayMs in [250, 650] {
+        try? await Task.sleep(for: .milliseconds(delayMs))
+        guard !Task.isCancelled, let self, self.isStarted, self.machine.wantsAudio else { return }
+        if self.audioSession.isActive && self.player.isPlaybackHealthy {
+          self.audioRecoveryRetryTask = nil
+          return
+        }
+        self.reconcileAudioPlaybackIfNeeded(reason: reason, forceSessionReassertion: true)
+      }
+    }
+  }
+
+  private func reconcileAudioPlaybackIfNeeded(
+    reason: String,
+    forceSessionReassertion: Bool
+  ) {
+    guard isStarted else { return }
+
+    if session?.audioMuted == true, !machine.state.isMuted {
+      player.isMuted = true
+      handle(.muteChanged(true))
+      return
+    }
+
+    guard machine.wantsAudio else {
+      audioRecoveryRetryTask?.cancel()
+      audioRecoveryRetryTask = nil
+      if player.state != .idle || audioSession.isActive {
+        lifecycleLog.notice("[audio-lifecycle] reconcile(\(reason, privacy: .public)) stopping unwanted audio")
+        player.stop()
+        audioSession.deactivateIfNeeded()
+        machine.sync {
+          $0.isAudioSessionActive = false
+          $0.isAudioPlaying = false
+        }
+        onAudioFlowChanged?(false)
+      }
+      return
+    }
+
+    let sessionWasActive = audioSession.isActive
+    let playerWasHealthy = player.isPlaybackHealthy
+    guard forceSessionReassertion || !sessionWasActive || !playerWasHealthy else {
+      return
+    }
+
+    let sessionReady = audioSession.activateIfNeeded(force: forceSessionReassertion)
+    guard sessionReady else {
+      lifecycleLog.error("[audio-lifecycle] reconcile(\(reason, privacy: .public)) audio session activation failed")
+      machine.sync {
+        $0.isAudioSessionActive = false
+        $0.isAudioPlaying = false
+      }
+      onAudioFlowChanged?(false)
+      scheduleAudioRecoveryRetryIfNeeded(reason: "\(reason)-session-retry")
+      return
+    }
+
+    player.updateHardwareAudioInfo(
+      sampleRateHz: audioSession.actualSampleRate,
+      outputLatencyMs: audioSession.outputLatencySeconds * 1000.0
+    )
+
+    var playerHealthy = player.isPlaybackHealthy
+    if !playerHealthy {
+      if let activeConfig = session?.activeAudioConfig {
+        player.applyAudioConfig(activeConfig)
+      }
+      player.isMuted = machine.state.isMuted
+      playerHealthy = player.start()
+      lifecycleLog.notice(
+        "[audio-lifecycle] reconcile(\(reason, privacy: .public)) restarted audio player healthy=\(playerHealthy, privacy: .public) (wasActive=\(sessionWasActive, privacy: .public) wasHealthy=\(playerWasHealthy, privacy: .public))"
+      )
+    } else if !sessionWasActive {
+      lifecycleLog.notice("[audio-lifecycle] reconcile(\(reason, privacy: .public)) reactivated audio session while engine remained running")
+    }
+
+    machine.sync {
+      $0.isAudioSessionActive = audioSession.isActive
+      $0.isAudioPlaying = audioSession.isActive && playerHealthy
+    }
+    if playerHealthy {
+      audioRecoveryRetryTask?.cancel()
+      audioRecoveryRetryTask = nil
+    } else {
+      scheduleAudioRecoveryRetryIfNeeded(reason: "\(reason)-player-retry")
+    }
+    onAudioFlowChanged?(machine.state.isAudioPlaying)
   }
 
   /// Explicit teardown path (disconnect, window unmount): drop audio and freeze video.
@@ -381,6 +505,16 @@ final class SessionLifecycleCoordinator {
     // Picture in Picture can change without any side effect to apply (for example when the system
     // starts the floating window while the inline pipeline never stopped), so publish every time.
     publishPictureInPictureState()
+    switch event {
+    case .pictureInPictureEnded(let restored) where restored:
+      reconcileAudioPlaybackIfNeeded(reason: "pip-ended-restored", forceSessionReassertion: true)
+    case .pictureInPictureDidFinishStopping where machine.state.scene != .background:
+      reconcileAudioPlaybackIfNeeded(reason: "pip-did-stop", forceSessionReassertion: true)
+    case .pictureInPictureControllerReplaced where machine.state.scene == .active:
+      reconcileAudioPlaybackIfNeeded(reason: "pip-controller-replaced", forceSessionReassertion: true)
+    default:
+      break
+    }
   }
 
   private func publishPictureInPictureState() {
@@ -392,20 +526,41 @@ final class SessionLifecycleCoordinator {
     for effect in effects {
       switch effect {
       case .activateAudioSession:
-        audioSession.activateIfNeeded()
-        player.updateHardwareAudioInfo(
-          sampleRateHz: audioSession.actualSampleRate,
-          outputLatencyMs: audioSession.outputLatencySeconds * 1000.0
-        )
+        let activated = audioSession.activateIfNeeded()
+        if activated {
+          player.updateHardwareAudioInfo(
+            sampleRateHz: audioSession.actualSampleRate,
+            outputLatencyMs: audioSession.outputLatencySeconds * 1000.0
+          )
+        } else {
+          machine.sync {
+            $0.isAudioSessionActive = false
+            $0.isAudioPlaying = false
+          }
+        }
       case .deactivateAudioSession:
+        audioRecoveryRetryTask?.cancel()
+        audioRecoveryRetryTask = nil
         audioSession.deactivateIfNeeded()
       case .startAudioPlayback:
+        guard audioSession.isActive else {
+          machine.sync {
+            $0.isAudioSessionActive = false
+            $0.isAudioPlaying = false
+          }
+          continue
+        }
         if let activeConfig = session?.activeAudioConfig {
           player.applyAudioConfig(activeConfig)
         }
-        player.start()
+        player.isMuted = machine.state.isMuted
+        if !player.start() {
+          machine.sync { $0.isAudioPlaying = false }
+        }
         pictureInPicture?.invalidatePlaybackState()
       case .stopAudioPlayback:
+        audioRecoveryRetryTask?.cancel()
+        audioRecoveryRetryTask = nil
         player.stop()
       case .suspendVideoPipeline:
         videoView?.setPlaybackSuspended(true)
@@ -440,9 +595,21 @@ final class SessionLifecycleCoordinator {
         }
       }
     }
-    if machine.state.isAudioPlaying != (audioSession.isActive && player.state.isPlaying) {
-      // Keep the machine honest when activation or engine start failed (e.g. no audio route in the simulator).
-      lifecycleLog.debug("Audio state drift: machine=\(self.machine.state.isAudioPlaying, privacy: .public) session=\(self.audioSession.isActive, privacy: .public) player=\(String(describing: self.player.state), privacy: .public)")
+    let actualSessionActive = audioSession.isActive
+    let actualPlayerHealthy = player.isPlaybackHealthy
+    if machine.state.isAudioSessionActive != actualSessionActive || machine.state.isAudioPlaying != (actualSessionActive && actualPlayerHealthy) {
+      // Keep the machine honest when activation or engine start failed (e.g. interruption lock or route change).
+      lifecycleLog.debug("Audio state sync: machinePlaying=\(self.machine.state.isAudioPlaying, privacy: .public) session=\(actualSessionActive, privacy: .public) player=\(String(describing: self.player.state), privacy: .public) healthy=\(actualPlayerHealthy, privacy: .public)")
+      machine.sync {
+        $0.isAudioSessionActive = actualSessionActive
+        $0.isAudioPlaying = actualSessionActive && actualPlayerHealthy
+      }
+    }
+    if machine.wantsAudio && !machine.state.isAudioPlaying {
+      scheduleAudioRecoveryRetryIfNeeded(reason: "apply-effect-retry")
+    } else if machine.state.isAudioPlaying {
+      audioRecoveryRetryTask?.cancel()
+      audioRecoveryRetryTask = nil
     }
     onAudioFlowChanged?(machine.state.isAudioPlaying)
   }

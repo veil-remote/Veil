@@ -64,6 +64,7 @@ public enum SessionLifecycleEvent: Sendable, Equatable {
   case audioInterruptionBegan
   case audioInterruptionEnded(shouldResume: Bool)
   case audioRouteChanged
+  case audioMediaServicesWereReset
   /// The receive loop died while the app was in the background; recovery is deferred until the next activation.
   case connectionLostInBackground
   case sessionTeardown
@@ -207,6 +208,8 @@ public struct SessionLifecycleMachine: Sendable, Equatable {
       state.isPiPPendingStart = false
       if restored {
         state.isPiPRestoring = true
+        state.isAudioInterrupted = false
+        state.suppressAutoResume = false
         // Snapping back to the inline view must not look like a display reconfiguration.
         effects.append(.suppressViewportReconfigurationMask)
       }
@@ -284,6 +287,14 @@ public struct SessionLifecycleMachine: Sendable, Equatable {
       }
       syncAudio(effects: &effects)
 
+    case .audioMediaServicesWereReset:
+      state.isAudioSessionActive = false
+      state.isAudioPlaying = false
+      state.isAudioInterrupted = false
+      state.suppressAutoResume = false
+      effects.append(.stopAudioPlayback)
+      syncAudio(effects: &effects)
+
     case .connectionLostInBackground:
       state.transport = .reconnecting
       if state.scene == .active {
@@ -327,6 +338,7 @@ public struct SessionLifecycleMachine: Sendable, Equatable {
       syncAudio(effects: &effects)
 
     case .active:
+      state.isAudioInterrupted = false
       state.suppressAutoResume = false
       state.isPiPRestoring = false
       if state.isPiPActive || state.isPiPPendingStart {

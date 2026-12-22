@@ -11,8 +11,15 @@ protocol AudioRendering: AnyObject {
   var volume: Float { get set }
   func start(sampleRate: Double, channels: AVAudioChannelCount) throws
   func stop()
+  func rebuildAfterMediaServicesReset()
   func schedule(_ buffer: AVAudioPCMBuffer)
   var onConfigurationChange: (() -> Void)? { get set }
+}
+
+extension AudioRendering {
+  func rebuildAfterMediaServicesReset() {
+    stop()
+  }
 }
 
 /// Pull-based renderer backed by `AVAudioSourceNode` reading directly from an `AdaptiveAudioJitterBuffer`.
@@ -21,9 +28,9 @@ protocol PullAudioRendering: AudioRendering {
 }
 
 /// `AVAudioEngine` + `AVAudioSourceNode` pull renderer; rebuilds itself cleanly when iOS tears the graph down
-/// (route change, interruption).
+/// (route change, interruption, media services reset).
 final class AVAudioEngineRenderer: PullAudioRendering, @unchecked Sendable {
-  private let engine = AVAudioEngine()
+  private var engine = AVAudioEngine()
   private let center: NotificationCenter
   private var sourceNode: AVAudioSourceNode?
   private var jitterBuffer: AdaptiveAudioJitterBuffer?
@@ -39,9 +46,22 @@ final class AVAudioEngineRenderer: PullAudioRendering, @unchecked Sendable {
 
   init(center: NotificationCenter = .default) {
     self.center = center
+    observeConfigurationChanges(for: engine)
+  }
+
+  deinit {
+    if let configurationToken {
+      center.removeObserver(configurationToken)
+    }
+  }
+
+  private func observeConfigurationChanges(for targetEngine: AVAudioEngine) {
+    if let configurationToken {
+      center.removeObserver(configurationToken)
+    }
     configurationToken = center.addObserver(
       forName: .AVAudioEngineConfigurationChange,
-      object: engine,
+      object: targetEngine,
       queue: .main
     ) { [weak self] _ in
       guard let self else { return }
@@ -50,10 +70,14 @@ final class AVAudioEngineRenderer: PullAudioRendering, @unchecked Sendable {
     }
   }
 
-  deinit {
+  func rebuildAfterMediaServicesReset() {
+    stop()
     if let configurationToken {
       center.removeObserver(configurationToken)
+      self.configurationToken = nil
     }
+    engine = AVAudioEngine()
+    observeConfigurationChanges(for: engine)
   }
 
   func attachJitterBuffer(_ jitterBuffer: AdaptiveAudioJitterBuffer) {
@@ -172,6 +196,11 @@ final class SessionAudioPlayer: @unchecked Sendable {
     set { stateLock.withLock { _videoClockProvider = newValue } }
   }
 
+  var onPlaybackNeedsRecovery: (@MainActor @Sendable () -> Void)? {
+    get { stateLock.withLock { _onPlaybackNeedsRecovery } }
+    set { stateLock.withLock { _onPlaybackNeedsRecovery = newValue } }
+  }
+
   // Queue-confined.
   private var streamDecoder: AudioStreamDecoder?
   private var pendingAudioConfig: AudioStreamConfig?
@@ -180,6 +209,7 @@ final class SessionAudioPlayer: @unchecked Sendable {
   private var lastLoggedUnderruns: Int = 0
   private var lastLoggedOverflows: Int = 0
   private var lastSilenceLogAtSec: Double = 0
+  private var lastRecoveryNotificationSec: Double = 0
 
   private var _state: State = .idle
   private var _packetsDecoded = 0
@@ -189,6 +219,7 @@ final class SessionAudioPlayer: @unchecked Sendable {
   private var _isMuted = false
   private var _rttProvider: (@Sendable () -> Double)?
   private var _videoClockProvider: (@Sendable () -> (sentAtUs: UInt64, arrivalLocalUs: UInt64, pipelineWaitUs: UInt64)?)?
+  private var _onPlaybackNeedsRecovery: (@MainActor @Sendable () -> Void)?
 
   init(renderer: any AudioRendering = AVAudioEngineRenderer(), isMuted: Bool = false) {
     self.renderer = renderer
@@ -212,6 +243,10 @@ final class SessionAudioPlayer: @unchecked Sendable {
 
   var state: State {
     stateLock.withLock { _state }
+  }
+
+  var isPlaybackHealthy: Bool {
+    queue.sync { _state.isPlaying && renderer.isRunning }
   }
 
   internal var expectedGenerationForTesting: UInt8? {
@@ -272,11 +307,14 @@ final class SessionAudioPlayer: @unchecked Sendable {
     jitterBuffer.updateHardwareAudioInfo(sampleRateHz: sampleRateHz, outputLatencyMs: outputLatencyMs)
   }
 
-  /// Starts decoding + playback. Safe to call repeatedly; returns whether the player is running.
+  /// Starts decoding + playback. Safe to call repeatedly; restarts the renderer if it stopped unexpectedly.
   @discardableResult
   func start() -> Bool {
     queue.sync {
-      if _state.isPlaying { return true }
+      if _state.isPlaying && renderer.isRunning { return true }
+      if _state.isPlaying && !renderer.isRunning {
+        audioPlayerLog.notice("Audio renderer stopped while player state was .playing; restarting graph")
+      }
       do {
         let decoder = try AudioStreamDecoder()
         if let pendingAudioConfig {
@@ -346,6 +384,19 @@ final class SessionAudioPlayer: @unchecked Sendable {
     }
   }
 
+  /// Tears down and recreates the underlying audio graph after `AVAudioSession.mediaServicesWereReset`.
+  func handleMediaServicesWereReset() {
+    queue.sync {
+      renderer.rebuildAfterMediaServicesReset()
+      jitterBuffer.reset(resetEstimator: true)
+      streamDecoder?.clearConfig()
+      streamDecoder = nil
+      lastAutoAppliedCodec = nil
+      setState(.idle)
+      audioPlayerLog.notice("Audio player reset after media services reset")
+    }
+  }
+
   /// Feeds one host audio packet (framed `AudioPacket` or legacy raw AAC-ELD; empty `Data()` is silence).
   func enqueue(packet: Data) {
     let arrivalTimeSec = AdaptiveAudioJitterBuffer.monotonicNowSeconds()
@@ -353,7 +404,13 @@ final class SessionAudioPlayer: @unchecked Sendable {
     queue.async { [self] in
       guard _state.isPlaying, let streamDecoder else {
         stateLock.withLock { _packetsDropped += 1 }
+        if case .failed = _state {
+          notifyPlaybackNeedsRecovery(throttledAt: arrivalTimeSec)
+        }
         return
+      }
+      if !renderer.isRunning {
+        notifyPlaybackNeedsRecovery(throttledAt: arrivalTimeSec)
       }
       do {
         let outcome = try streamDecoder.decode(packet)
@@ -528,16 +585,40 @@ final class SessionAudioPlayer: @unchecked Sendable {
 
   private func restartAfterConfigurationChange() {
     queue.async { [self] in
-      guard _state.isPlaying else { return }
+      guard _state != .idle else { return }
       do {
         jitterBuffer.reset(resetEstimator: false)
         try renderer.start(sampleRate: AudioStreamDecoder.sampleRate, channels: AudioStreamDecoder.channelCount)
-        streamDecoder?.reset()
+        if streamDecoder == nil {
+          let decoder = try AudioStreamDecoder()
+          if let pendingAudioConfig {
+            decoder.applyConfig(pendingAudioConfig)
+            lastAutoAppliedCodec = pendingAudioConfig.codec
+          }
+          streamDecoder = decoder
+        } else {
+          streamDecoder?.reset()
+        }
+        setState(.playing)
         audioPlayerLog.notice("Audio graph restarted after configuration change")
       } catch {
         setState(.failed(error.localizedDescription))
         audioPlayerLog.error("Audio graph restart failed: \(error.localizedDescription, privacy: .public)")
+        notifyPlaybackNeedsRecovery(throttledAt: nil)
       }
+    }
+  }
+
+  private func notifyPlaybackNeedsRecovery(throttledAt nowSec: Double?) {
+    if let nowSec {
+      guard nowSec - lastRecoveryNotificationSec >= 0.5 else { return }
+      lastRecoveryNotificationSec = nowSec
+    } else {
+      lastRecoveryNotificationSec = AdaptiveAudioJitterBuffer.monotonicNowSeconds()
+    }
+    guard let callback = stateLock.withLock({ _onPlaybackNeedsRecovery }) else { return }
+    Task { @MainActor in
+      callback()
     }
   }
 

@@ -18,6 +18,7 @@ protocol AudioSessionManaging: AnyObject {
   func deactivate() throws
   var onInterruption: ((AudioSessionInterruptionEvent) -> Void)? { get set }
   var onRouteChange: (() -> Void)? { get set }
+  var onMediaServicesWereReset: (() -> Void)? { get set }
 }
 
 extension AudioSessionManaging {
@@ -28,6 +29,11 @@ extension AudioSessionManaging {
 
   var actualSampleRate: Double { 48_000 }
   var outputLatencySeconds: TimeInterval { 0.005 }
+
+  var onMediaServicesWereReset: (() -> Void)? {
+    get { nil }
+    set {}
+  }
 }
 
 /// Real `AVAudioSession`: `.playback` + `.default` locked to 48 kHz / 5 ms IO buffer so the Mac's sound plays
@@ -40,10 +46,12 @@ final class SystemAudioSession: AudioSessionManaging, @unchecked Sendable {
   private let center: NotificationCenter
   private var interruptionToken: NSObjectProtocol?
   private var routeToken: NSObjectProtocol?
+  private var mediaResetToken: NSObjectProtocol?
 
   var allowMixWithOthers: Bool = false
   var onInterruption: ((AudioSessionInterruptionEvent) -> Void)?
   var onRouteChange: (() -> Void)?
+  var onMediaServicesWereReset: (() -> Void)?
 
   init(
     session: AVAudioSession = .sharedInstance(),
@@ -63,6 +71,9 @@ final class SystemAudioSession: AudioSessionManaging, @unchecked Sendable {
     if let routeToken {
       center.removeObserver(routeToken)
     }
+    if let mediaResetToken {
+      center.removeObserver(mediaResetToken)
+    }
   }
 
   var isActive: Bool { activated }
@@ -80,9 +91,16 @@ final class SystemAudioSession: AudioSessionManaging, @unchecked Sendable {
 
   func activateForPlayback() throws {
     let options: AVAudioSession.CategoryOptions = allowMixWithOthers ? [.mixWithOthers] : []
-    try session.setCategory(.playback, mode: .default, options: options)
-    try? session.setPreferredSampleRate(Self.preferredSampleRateHz)
-    try? session.setPreferredIOBufferDuration(Self.preferredIOBufferDurationSec)
+    let needsConfigure = !activated
+      || session.category != .playback
+      || session.mode != .default
+      || session.categoryOptions != options
+      || abs(session.preferredSampleRate - Self.preferredSampleRateHz) > 1.0
+    if needsConfigure {
+      try session.setCategory(.playback, mode: .default, options: options)
+      try? session.setPreferredSampleRate(Self.preferredSampleRateHz)
+      try? session.setPreferredIOBufferDuration(Self.preferredIOBufferDurationSec)
+    }
     try session.setActive(true, options: [])
     activated = true
     audioSessionLog.notice(
@@ -133,6 +151,17 @@ final class SystemAudioSession: AudioSessionManaging, @unchecked Sendable {
       audioSessionLog.notice("Audio route changed reason=\(reason.map(String.init(describing:)) ?? "unknown", privacy: .public)")
       self.onRouteChange?()
     }
+
+    mediaResetToken = center.addObserver(
+      forName: AVAudioSession.mediaServicesWereResetNotification,
+      object: session,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self else { return }
+      self.activated = false
+      audioSessionLog.error("Audio media services were reset")
+      self.onMediaServicesWereReset?()
+    }
   }
 }
 
@@ -169,6 +198,20 @@ final class AudioSessionController {
     set { session.onRouteChange = newValue }
   }
 
+  var onMediaServicesWereReset: (() -> Void)? {
+    didSet {
+      guard onMediaServicesWereReset != nil else {
+        session.onMediaServicesWereReset = nil
+        return
+      }
+      session.onMediaServicesWereReset = { [weak self] in
+        guard let self else { return }
+        self.isActive = false
+        self.onMediaServicesWereReset?()
+      }
+    }
+  }
+
   var allowMixWithOthers: Bool {
     session.allowMixWithOthers
   }
@@ -194,13 +237,14 @@ final class AudioSessionController {
   }
 
   @discardableResult
-  func activateIfNeeded() -> Bool {
-    guard !isActive else { return true }
+  func activateIfNeeded(force: Bool = false) -> Bool {
+    guard force || !isActive else { return true }
     do {
       try session.activateForPlayback()
       isActive = true
       return true
     } catch {
+      isActive = false
       activationFailures += 1
       audioSessionLog.error("Audio session activation failed: \(error.localizedDescription, privacy: .public)")
       return false
