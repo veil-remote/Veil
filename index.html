@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070709">
+  <title data-zh="Veil — 在手机和平板上远程使用 Mac">Veil — Remote Mac display for iOS, iPadOS and Android</title>
+  <meta name="description" content="Mirror your Mac or stream one window to a native iOS, iPadOS or Android app. Download the open-source Veil clients and VeilHost for macOS.">
+  <link rel="icon" href="assets/veil.png">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="site.js"></script>
+</head>
+<body id="top">
+  <header>
+    <nav class="wrap">
+      <a href="#top" class="brand"><img src="assets/veil.png" alt="" width="36" height="36">Veil</a>
+      <div class="links" id="links">
+        <a href="#features" data-zh="功能">Features</a>
+        <a href="#download" data-zh="下载">Download</a>
+        <a href="#source" data-zh="开源">Open Source</a>
+      </div>
+      <div class="tools">
+        <button id="language" aria-label="切换到中文" hidden>
+          <span lang="en">EN</span> <span aria-hidden="true">/</span> <span lang="zh-CN">中文</span>
+        </button>
+        <a class="pill external" href="https://github.com/veil-remote/Veil">GitHub</a>
+        <button id="menu" aria-label="Menu" aria-expanded="false" aria-controls="links" hidden></button>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="light" aria-hidden="true"></div>
+      <div class="wrap intro">
+        <div class="copy">
+          <p class="label" data-zh="Mac 远程显示">Remote Mac display</p>
+          <h1><span data-zh="把 Mac">Your Mac,</span> <span data-zh="握在手里。">in your hands.</span></h1>
+          <p class="lead" data-zh="用 Veil 在 iPhone、iPad 或安卓设备上镜像整个 Mac 桌面，也可以只看一个窗口。">Veil mirrors your Mac desktop or streams a single window to your iPhone, iPad, or Android device.</p>
+          <div class="actions">
+            <a class="pill primary" href="#download"><i class="arrow" aria-hidden="true"></i><span data-zh="下载 v0.1.1">Download v0.1.1</span></a>
+            <a class="external" href="https://github.com/veil-remote/Veil" data-zh="在 GitHub 上查看">View on GitHub</a>
+          </div>
+        </div>
+        <div class="showcase">
+          <img class="ipad" width="1560" height="1128" fetchpriority="high" src="assets/ipad.webp" alt="Veil on iPad showing Mac windows, the Dock and the app library" data-alt="iPad 上的 Veil 展示 Mac 窗口、程序坞和应用列表">
+          <img class="phone" width="1440" height="704" src="assets/external-display.webp" alt="An iPhone running Veil in trackpad mode" data-alt="外接显示器时，iPhone 上的 Veil 触控板">
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="wrap section">
+      <p class="label" data-zh="功能">Features</p>
+      <h2 data-zh="从屏幕到触控板。">From screen to trackpad.</h2>
+      <div class="modes">
+        <div class="choices">
+          <button aria-pressed="true" aria-controls="session">
+            <strong data-zh="整个桌面，或一个窗口">Full desktop or one window</strong>
+            <span data-zh="需要同时看多个应用时，镜像整个桌面。在小屏幕上，也可以让一个窗口占满屏幕。">Mirror the desktop to see your apps together, or give one window the whole screen on your phone.</span>
+          </button>
+          <button aria-pressed="false" aria-controls="trackpad">
+            <strong data-zh="手机变成触控板">Your phone as a trackpad</strong>
+            <span data-zh="把 Mac 画面投到外接显示器，手机就能当专用触控板。">Move your Mac desktop to an external display and turn your phone into a dedicated trackpad.</span>
+          </button>
+        </div>
+        <div class="preview">
+          <img id="session" src="assets/iphone-session.webp" alt="Mac terminal window streamed to iPhone with shortcut keys beside it" data-alt="iPhone 上的 Mac 终端窗口和两侧快捷键" width="1440" height="704">
+          <img id="trackpad" src="assets/external-display.webp" alt="External display controls and trackpad on iPhone" data-alt="iPhone 上的外接显示器控制和触控板" width="1440" height="704" hidden>
+        </div>
+      </div>
+      <div class="details">
+        <article>
+          <i class="wave" aria-hidden="true"></i>
+          <h3 data-zh="声音跟着手机走">High-fidelity audio</h3>
+          <p data-zh="默认静音 Mac，手机播放高保真音频。想用 Mac 播放，轻点一下即可切换。">Your Mac stays muted by default while your phone plays high-fidelity audio. Tap to switch back.</p>
+        </article>
+        <article>
+          <i class="pencil" aria-hidden="true"></i>
+          <h3 data-zh="熟悉的笔触和手势">Pencil and gestures</h3>
+          <p data-zh="在 iPad 上用 Apple Pencil 操作，或沿用熟悉的原生触控板手势。">Use Apple Pencil on iPad or navigate with the native trackpad gestures you already know.</p>
+        </article>
+        <article>
+          <i class="command" aria-hidden="true">⌘</i>
+          <h3 data-zh="快捷键就在手边">Shortcuts within reach</h3>
+          <p data-zh="把常用快捷键放在灵动岛或屏幕开孔旁，轻点即可使用。">Keep your favorite shortcuts beside the Dynamic Island or camera cutout for quick access.</p>
+        </article>
+        <article>
+          <i class="route" aria-hidden="true"></i>
+          <h3 data-zh="优先直连">Direct connections first</h3>
+          <p data-zh="优先通过局域网或 Tailscale 直连。远程直连不可用时，可改用 Cloudflare 隧道。">Connect directly over LAN or Tailscale. A Cloudflare tunnel provides a fallback for remote access.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="download" class="section">
+      <div class="wrap">
+        <p class="label" data-zh="下载">Download</p>
+        <h2 data-zh="下载 Veil v0.1.1">Get Veil v0.1.1</h2>
+        <p class="lead" data-zh="在 Mac 上安装 VeilHost，再选择手机或平板的原生客户端。默认设置即可上手。">Install VeilHost on your Mac and the native app on your phone or tablet. Start with the default settings and adjust only what you need.</p>
+        <div class="platforms">
+          <article>
+            <h3>macOS</h3>
+            <p class="spec" data-zh="macOS 15+ · 通用版（arm64 + x86_64）">macOS 15+ · Universal (arm64 + x86_64)</p>
+            <h4 data-zh="VeilHost · 社区临时签名版">VeilHost · Ad-hoc community build</h4>
+            <p data-zh="解压后打开 VeilHost。如 macOS 阻止启动，请先确认来源可信，再到「系统设置」的「隐私与安全性」中选择「仍要打开」。">Unzip and open VeilHost. If macOS blocks it, verify the source before choosing Open Anyway in System Settings → Privacy &amp; Security.</p>
+            <a class="pill" href="https://github.com/veil-remote/Veil/releases/download/v0.1.1/VeilHost-v0.1.1-macOS-universal.zip"><i class="arrow" aria-hidden="true"></i><span data-zh="下载 VeilHost ZIP">Download VeilHost ZIP</span></a>
+          </article>
+          <article>
+            <h3>iOS / iPadOS</h3>
+            <p class="spec">iOS 26+ · iPadOS 26+</p>
+            <h4 data-zh="未签名 IPA">Unsigned IPA</h4>
+            <p data-zh="需自行签名并侧载安装，可使用 AltStore、SideStore 或 Sideloadly。">Sign and sideload the IPA yourself with AltStore, SideStore, or Sideloadly.</p>
+            <a class="pill" href="https://github.com/veil-remote/Veil/releases/download/v0.1.1/Veil-v0.1.1-iOS-unsigned.ipa"><i class="arrow" aria-hidden="true"></i><span data-zh="下载未签名 IPA">Download unsigned IPA</span></a>
+          </article>
+          <article>
+            <h3>Android</h3>
+            <p class="spec">Android 8.0+ (API 26+) · arm64-v8a</p>
+            <h4 data-zh="已签名 APK">Signed APK</h4>
+            <p data-zh="在安卓设备上打开下载的 APK，按系统提示完成安装。">Open the downloaded APK on your Android device and follow the installation prompts.</p>
+            <a class="pill" href="https://github.com/veil-remote/Veil/releases/download/v0.1.1/Veil-v0.1.1-android-arm64-signed.apk"><i class="arrow" aria-hidden="true"></i><span data-zh="下载已签名 APK">Download signed APK</span></a>
+          </article>
+        </div>
+        <a class="external" href="https://github.com/veil-remote/Veil/releases/tag/v0.1.1" data-zh="查看 v0.1.1 完整发布说明">View the full v0.1.1 release</a>
+      </div>
+    </section>
+
+    <section class="section" id="source">
+      <div class="wrap">
+        <img src="assets/veil.png" width="100" height="100" alt="">
+        <div>
+          <p class="label" data-zh="开源">Open source</p>
+          <h2 data-zh="三个平台，一个仓库。">Three platforms. One repository.</h2>
+          <p class="lead" data-zh="Veil 基于上游项目 Pinnace 构建。macOS 主机端和原生移动客户端在同一仓库开发，采用 MIT 和 Apache 2.0 许可证。">Built on Pinnace, Veil brings the macOS host and native mobile clients together in one repository under the MIT and Apache 2.0 licenses.</p>
+          <div class="actions">
+            <a class="external" href="https://github.com/veil-remote/Veil">veil-remote/Veil</a>
+            <a class="external" href="https://github.com/veil-remote/Veil/releases/latest" data-zh="最新版本">Latest release</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <span>© Veil Contributors</span>
+    <span>MIT &amp; Apache 2.0</span>
+    <a class="external" href="https://github.com/veil-remote/Veil">GitHub</a>
+  </footer>
+</body>
+</html>
