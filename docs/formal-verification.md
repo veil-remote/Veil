@@ -32,19 +32,22 @@
 
 ### 运行 TLC
 
-将临时 `.tla` 与 `.cfg` 放在 `/tmp` 或外部 scratch 目录执行，并通过 `-metadir /tmp/tlc-meta` 隔离元数据：
+仓内已入库的正式模型位于 [`docs/formal/`](./formal/)（临时实验模型仍放 `/tmp` 或外部 scratch 目录），运行 TLC 时始终通过 `-metadir /tmp/tlc-meta -noTE` 隔离元数据与轨迹探索文件，且**默认不加 `-deadlock`**（保持 `deadlock_check=on`）、**不使用** `CONSTRAINT` / `ACTION_CONSTRAINT` / `SYMMETRY` / `VIEW` / `ALIAS` 剪枝：
 
 ```sh
 java -XX:+UseParallelGC \
   -cp "${TLA2TOOLS_JAR:-$HOME/.local/share/tla/tla2tools.jar}" \
-  tlc2.TLC -workers auto -deadlock -cleanup -metadir /tmp/tlc-meta \
-  -config Model.cfg Model.tla
+  tlc2.TLC -workers auto -cleanup -noTE -metadir /tmp/tlc-meta \
+  -config docs/formal/SessionNetworkReconnect.cfg \
+  docs/formal/SessionNetworkReconnect.tla
 ```
 
-验收通过的标志：
-- 输出包含 `Model checking completed. No error has been found.`
+验收通过的标志（四件套强制口径）：
+- 输出包含 `Model checking completed. No error has been found.` 且 `deadlock_check=on`
 - 末尾队列归零（`0 states left on queue`）
-- 仓库工作区未产生任何 `states/` 或临时 `.tla`/`.cfg` 文件
+- **逐条不变量隔离 Mutation Witness 全命中（N/N）**：全量不变量 `.cfg` 下每条定向变异精确命中目标不变量、无冗余遮蔽
+- **关键场景 Reachability 全到达（K/K）**：只读观测扩展模块在 `0` 违例基线下反向命中全部关键场景轨迹
+- 仓库工作区未产生任何 `states/`、`*_TTrace_*` 或临时日志垃圾文件
 
 ## 3. 五步实操闭环
 
@@ -129,4 +132,34 @@ java -XX:+UseParallelGC \
 - **状态爆炸**：忘记限制 `N = 2` 或把重连次数、消息队列长度建模为无界自然数 → 补上 `CONSTANT` 上界或 `CONSTRAINT`。
 - **假阳性**：把同一 `@MainActor` 内无 `await` 的同步代码拆成多个 Action，或漏掉源码已有的 `epoch` / `dialGeneration` 校验 → 先对照源码补齐守卫再评估反例。
 - **假阴性**：把跨 `await` 或异步回调的清理画成单个原子 Action，掩盖了挂起交错窗口 → 显式拆出“入队/触发”与“异步执行”两个 Action。
-- **临时目录污染**：未传 `-metadir /tmp/tlc-meta` 而在仓库内生成 `states/` → 虽然 `.gitignore` 已忽略 `states/`，仍应始终在 `/tmp` 或外部 scratch 运行 TLC。
+- **临时目录污染**：未传 `-metadir /tmp/tlc-meta` 或未加 `-noTE` 而在仓库内生成 `states/` / `*_TTrace_*` → 虽然 `.gitignore` 已忽略它们，仍应始终将元数据和日志留在 `/tmp`。
+
+## 6. 仓内正式模型：`SessionNetworkReconnect`（网络切换与重连）
+
+[`docs/formal/SessionNetworkReconnect.tla`](./formal/SessionNetworkReconnect.tla) 对齐网络切换黑屏治理与统一连接状态卡方案，覆盖 OS 路径切换（`NetPathSwitch`）、无路径事件静默超时掉线（`TransportSocketTimeout`）、旧代视频包（`inFlightPkts`）与旧代异步传输回调（`inFlightTransportEvents`：`onError` / `detach`）晚到隔离、首帧看门狗（`FirstFrameWatchdogTick`）以及失败态手动重试（`UserRetryFromFailed`）。
+
+### 目录与文件
+
+- [`docs/formal/SessionNetworkReconnect.tla`](./formal/SessionNetworkReconnect.tla)：主状态机规格（含参数化隔离变异常量 `Mutation`，正常基线固定为 `"none"`）
+- [`docs/formal/SessionNetworkReconnect.cfg`](./formal/SessionNetworkReconnect.cfg)：正常基线配置（`FixEnabled = TRUE, MaxEpoch = 3, MaxWatchdog = 2, MaxReconnectAttempts = 1, Mutation = "none"`）
+- [`docs/formal/SessionNetworkReconnect_buggy.cfg`](./formal/SessionNetworkReconnect_buggy.cfg)：缺陷对照配置（`FixEnabled = FALSE`）
+- [`docs/formal/mutations/`](./formal/mutations/)：6 条逐条不变量隔离 Mutation Witness 配置（`mut_typeok.cfg`、`mut_unified_card.cfg`、`mut_no_stale_epoch.cfg`、`mut_no_black_screen.cfg`、`mut_failed_hides_live.cfg`、`mut_no_stale_transport.cfg`）
+- [`docs/formal/SessionNetworkReconnect_reach.tla`](./formal/SessionNetworkReconnect_reach.tla) 与 [`docs/formal/reach/`](./formal/reach/)：只读 ghost 观测器基线（`reach_baseline.cfg`）与 5 条关键路径可达性校验（`reach_a_wifi_to_cell.cfg`、`reach_b_failed_retry.cfg`、`reach_c_stale_pkt_drop.cfg`、`reach_d_stale_transport_drop.cfg`、`reach_e_socket_timeout.cfg`）
+
+### 不变量清单（6 条独立防线）
+
+| 不变量 | 校验内容 | 对应隔离 Mutation |
+| --- | --- | --- |
+| `TypeOK` | 全部 20 个状态变量的精确有限域约束 | `mut_typeok.cfg` |
+| `UnifiedConnectionCardInvariant` | `connecting` / `reconnecting` / `failed` / `streaming` 与统一卡片壳精确一致 | `mut_unified_card.cfg` |
+| `NoStaleEpochPoisoning` | `liveLayerRevealed` 或 `firstFrameRendered` 为真时，`decoderEpoch = clientEpoch` 且 `~waitingForIDR` | `mut_no_stale_epoch.cfg` |
+| `NoBlackScreenDeadState` | 实时层不早于首帧揭开；`FixEnabled` 下 `streaming` 必须 `transportAlive = TRUE` | `mut_no_black_screen.cfg` |
+| `FailedHidesLiveLayer` | 进入 `failed` 态时 `~liveLayerRevealed /\ ~firstFrameRendered` | `mut_failed_hides_live.cfg` |
+| `NoStaleTransportTeardown` | 活跃传输必须绑定当前 `clientEpoch` 的 `OrderedFrameSender`，且历史拆链来源代际与被拆代际一致 | `mut_no_stale_transport.cfg` |
+
+### 有限模型边界假设（如实声明）
+
+- `MaxEpoch = 3`、`MaxWatchdog = 2`、`MaxReconnectAttempts = 1` 为控制状态空间的有界配置（全状态空间 `341,545` distinct / `3,065,539` generated / depth `22` / `deadlock_check=on` / `pruning=none`）。
+- **`UserRetryFromFailed` 单调代际边界**：模型中 `UserRetryFromFailed` 保持 `clientEpoch' = clientEpoch + 1` 单调递增，且**不清空** `inFlightPkts` 与 `inFlightTransportEvents`（确保失败前在途包/回调在重试后仍受 epoch 隔离检验）；受有限上界约束，该动作要求 `clientEpoch < MaxEpoch`，即当 `clientEpoch` 已达到 `MaxEpoch` 并进入 `failed` 后，后续再次人工点击 Retry 超出本有限模型探索范围（而非真实客户端禁止重试）。
+- **`TransportDropDetected` 作用域**：`FixEnabled = TRUE` 下所有无路径事件的静默掉线均由 `TransportSocketTimeout` 直接原子触发检测与统一重连；`TransportDropDetected` 仅用于复现 `FixEnabled = FALSE` 旧客户端的延迟感知路径，修复版中不存在不可达死分支。
+- **与生产代码的对应边界**：本模型验证的是状态机与并发交错设计不变量；模型假设与 Swift（`PinnaceSessionClient.swift`、`VideoPacketParser.swift`）及 Kotlin（`VeilSessionClient.kt`、`HevcVideoDecoder.kt`）实际代码之间仍需通过源码逐行审计与真机端到端测试保障 1:1 一致。
